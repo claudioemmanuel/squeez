@@ -180,3 +180,8 @@ test('tokens compactos', () => {
   assert.strictEqual(compactTokens(127_400), '127k');
   assert.strictEqual(compactTokens(1_000_000), '1.0M');
 });
+
+test('HUD context row no longer carries rank and XP (they sit under the duck)', () => {
+  const lines = buildHudLines({ ...HUD_ARGS, input: { cwd: os.tmpdir() }, usage: null });
+  assert.doesNotMatch(lines[3], /XP|Common I/);
+});

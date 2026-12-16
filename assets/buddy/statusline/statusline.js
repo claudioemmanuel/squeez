@@ -3,7 +3,7 @@
 
 // Full squeez status line: meters on the left (project/model, 5h window, 7d
 // window, context pressure) and the companion on the right, where the original
-// /buddy sat: reaction bubble, sprite, name and mood. Replaces the third-party
+// /buddy sat: reaction bubble, sprite, rank and XP. Replaces the third-party
 // HUD — nothing is chained.
 
 const fs = require('fs');
@@ -14,7 +14,6 @@ const { stageFromRank } = require('../lib/engine');
 const { buildHudLines } = require('../lib/hud');
 const { getUsage } = require('../lib/usage');
 const { currentLang } = require('../lib/i18n');
-const { currentMood, moodLabel } = require('../lib/mood');
 const { renderBubble, composeCompanion, layoutStatus, visibleWidth } = require('../lib/companion-view');
 const { terminalColumns } = require('../lib/terminal');
 
@@ -52,7 +51,7 @@ function activeComment(state, nowMs) {
 function companionLines({ state, rank, lang, hudWidth, columns, nowMs, ansi }) {
   const duckHex = state.shiny ? SHINY_CYAN : rank.hex;
   const sprite = fillBody(state.archetype, stageFromRank(rank.index));
-  const label = `${state.name} · ${moodLabel(currentMood(state, new Date(nowMs)), lang)}`;
+  const label = `${rank.label} · XP ${state.xp}`;
   const comment = activeComment(state, nowMs);
 
   const fits = (rows) =>
@@ -69,7 +68,11 @@ function companionLines({ state, rank, lang, hudWidth, columns, nowMs, ansi }) {
 
   const paint = (text, i) => {
     if (!ansi) return text;
-    if (i === sprite.length) return DIM + text + ANSI_RESET; // name row
+    if (i === sprite.length) {
+      // rank row: the rank in its rarity color, the XP dimmed
+      const cut = text.indexOf(' · XP');
+      return ansiFg(hexToRgb(rank.hex)) + text.slice(0, cut) + ANSI_RESET + DIM + text.slice(cut) + ANSI_RESET;
+    }
     return ansiFg(hexToRgb(duckHex)) + text + ANSI_RESET;
   };
   return rows.map((row, i) => row.bubble + paint(row.body, i));
@@ -80,7 +83,7 @@ function render(input, usage, { ansi = !process.env.NO_COLOR, columns = terminal
   const lang = currentLang();
   const rank = currentRank(state, lang);
 
-  const hud = buildHudLines({ input, usage, state, rank, ansi, lang });
+  const hud = buildHudLines({ input, usage, ansi, lang });
   const hudWidth = Math.max(0, ...hud.map(visibleWidth));
   const right = companionLines({ state, rank, lang, hudWidth, columns, nowMs, ansi });
   return layoutStatus(hud, right, { columns, margin: MARGIN, gap: GAP }).map((l) => l.trimEnd()).join('\n');

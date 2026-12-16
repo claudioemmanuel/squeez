@@ -64,3 +64,17 @@ test('session start counts sessions and active days once per day, and clears the
   assert.deepStrictEqual(state.recentEvents, []);
   assert.ok(Number.isFinite(state.sessionStartedAt));
 });
+
+test('status line shows rank and XP under the duck instead of name and mood', (t) => {
+  const home = freshHome(t);
+  run(home, 'buddy-cli.js', ['card']);
+  const result = spawnSync(process.execPath, [path.join(ROOT, 'statusline/statusline.js')], {
+    input: '{}',
+    env: { ...process.env, CLAUDE_BUDDY_HOME: home, SQUEEZ_DIR: path.join(home, 'no-squeez'), NO_COLOR: '1', COLUMNS: '120' },
+    encoding: 'utf8',
+  });
+  assert.strictEqual(result.status, 0, result.stderr);
+  const lines = result.stdout.trimEnd().split('\n');
+  assert.match(lines[lines.length - 1], /Common III · XP 0\s*$/);
+  assert.doesNotMatch(result.stdout, /Duck|Pato|focused|tired/);
+});
