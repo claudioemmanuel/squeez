@@ -15,6 +15,13 @@ const LIB_SQUEEZ: &str = include_str!("../../assets/buddy/lib/squeez.js");
 const LIB_USAGE: &str = include_str!("../../assets/buddy/lib/usage.js");
 const LIB_HUD: &str = include_str!("../../assets/buddy/lib/hud.js");
 const LIB_I18N: &str = include_str!("../../assets/buddy/lib/i18n.js");
+const LIB_REACTIONS: &str = include_str!("../../assets/buddy/lib/reactions.js");
+const LIB_REACTION_POOLS: &str = include_str!("../../assets/buddy/lib/reaction-pools.js");
+const LIB_REACTOR: &str = include_str!("../../assets/buddy/lib/reactor.js");
+const LIB_MOOD: &str = include_str!("../../assets/buddy/lib/mood.js");
+const LIB_ACHIEVEMENTS: &str = include_str!("../../assets/buddy/lib/achievements.js");
+const LIB_COMPANION_VIEW: &str = include_str!("../../assets/buddy/lib/companion-view.js");
+const LIB_TERMINAL: &str = include_str!("../../assets/buddy/lib/terminal.js");
 const HOOK_SESSION_START: &str = include_str!("../../assets/buddy/hooks/session-start.js");
 const HOOK_POST_TOOL_USE: &str = include_str!("../../assets/buddy/hooks/post-tool-use.js");
 const HOOK_STOP: &str = include_str!("../../assets/buddy/hooks/stop.js");
@@ -36,7 +43,7 @@ fn shim(target: &str) -> String {
 }
 
 /// Embedded buddy sources keyed by path relative to `<data_dir>/buddy/`.
-pub fn buddy_manifest() -> [(&'static str, &'static str); 12] {
+pub fn buddy_manifest() -> [(&'static str, &'static str); 19] {
     [
         ("lib/state.js", LIB_STATE),
         ("lib/engine.js", LIB_ENGINE),
@@ -45,6 +52,13 @@ pub fn buddy_manifest() -> [(&'static str, &'static str); 12] {
         ("lib/usage.js", LIB_USAGE),
         ("lib/hud.js", LIB_HUD),
         ("lib/i18n.js", LIB_I18N),
+        ("lib/reactions.js", LIB_REACTIONS),
+        ("lib/reaction-pools.js", LIB_REACTION_POOLS),
+        ("lib/reactor.js", LIB_REACTOR),
+        ("lib/mood.js", LIB_MOOD),
+        ("lib/achievements.js", LIB_ACHIEVEMENTS),
+        ("lib/companion-view.js", LIB_COMPANION_VIEW),
+        ("lib/terminal.js", LIB_TERMINAL),
         ("hooks/session-start.js", HOOK_SESSION_START),
         ("hooks/post-tool-use.js", HOOK_POST_TOOL_USE),
         ("hooks/stop.js", HOOK_STOP),
@@ -59,8 +73,8 @@ const SHIMS: [(&str, &str); 3] = [
     ("shims/stop.sh", "hooks/stop.js"),
 ];
 
-/// Statusline shim: renders the squeez status line (duck + 5h/7d/context
-/// meters). A previously registered third-party HUD is kept in
+/// Statusline shim: renders the squeez status line (5h/7d/context meters on
+/// the left, the duck with its reaction bubble on the right). A previously registered third-party HUD is kept in
 /// `<buddy>/hud-command` and used as fallback when `buddy = false` or node is
 /// missing — so disabling the buddy never leaves a blank status line.
 const STATUSLINE_SHIM: &str = "#!/bin/sh\n\

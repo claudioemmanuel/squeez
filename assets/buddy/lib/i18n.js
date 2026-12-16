@@ -100,6 +100,9 @@ const MESSAGES = {
     renamed: (name) => `From now on it answers to ${name}.`,
     reset: ({ had, name }) =>
       `XP zeroed (was ${had}). ${name} is still the same duck — only the score went back to the start.`,
+    unlocked: ({ name, more }) => `Achievement: ${name}${more > 0 ? ` (+${more})` : ''}`,
+    mood: (label) => `Mood: ${label}`,
+    achievementsCount: ({ got, total }) => `Achievements: ${got}/${total}`,
   },
   'pt-BR': {
     numberLocale: 'pt-BR',
@@ -126,6 +129,9 @@ const MESSAGES = {
     renamed: (name) => `Agora ele atende por ${name}.`,
     reset: ({ had, name }) =>
       `XP zerado (era ${had}). ${name} continua o mesmo pato — só o placar voltou pro começo.`,
+    unlocked: ({ name, more }) => `Conquista: ${name}${more > 0 ? ` (+${more})` : ''}`,
+    mood: (label) => `Humor: ${label}`,
+    achievementsCount: ({ got, total }) => `Conquistas: ${got}/${total}`,
   },
 };
 

@@ -46,6 +46,7 @@ function main() {
     if (match) {
       const state = readState();
       state.lastComment = match[1].slice(0, 200);
+      state.lastCommentAt = Date.now();
       writeState(state);
     }
   }

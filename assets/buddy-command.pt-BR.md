@@ -20,3 +20,8 @@ vermelho) valem pouco e param num teto de 8 XP por sessão — subir de rank tem
 que vir de economia real, não de grind. O desenho muda a cada cor de raridade,
 então dá pra ver o progresso: filhote (Comum) → jovem (Incomum) → adulto na água
 (Raro) → asa aberta (Épico) → coroado (Lendário).
+
+O pato reage no balão da statusline (commit, push, teste vermelho/verde, erro de
+tipo, build, conflito de merge), tem humor da sessão (focado, contente,
+orgulhoso, cansado, pilhado) e coleciona conquistas, listadas no `stats`.
+Conquistas não dão XP.
