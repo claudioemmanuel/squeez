@@ -6,6 +6,9 @@
 
 const { readState, writeState, addXp, sessionKeyFrom } = require('../lib/state');
 const { applySqueezSavings } = require('../lib/squeez');
+const { classifyBash } = require('../lib/reactions');
+const { react } = require('../lib/reactor');
+const { currentLang } = require('../lib/i18n');
 
 // Action XP is the SECONDARY source and is capped by SESSION_ACTION_CAP. The
 // primary source is squeez token savings (lib/squeez.js), which has no cap
@@ -68,14 +71,28 @@ function testOutcome(command, output, exitCode) {
   return null;
 }
 
+/** Text of a tool response: Bash sends { stdout, stderr }, others a string. */
+function outputText(response) {
+  if (typeof response === 'string') return response;
+  if (response && typeof response === 'object' && ('stdout' in response || 'stderr' in response)) {
+    return `${response.stdout || ''}\n${response.stderr || ''}`;
+  }
+  return JSON.stringify(response || '');
+}
+
+/** CLAUDE_BUDDY_RANDOM pins the dice for tests; otherwise Math.random. */
+function randomSource() {
+  const pinned = Number(process.env.CLAUDE_BUDDY_RANDOM);
+  return process.env.CLAUDE_BUDDY_RANDOM && Number.isFinite(pinned) ? () => pinned : Math.random;
+}
+
 function main() {
   const input = readStdin();
   const toolName = input.tool_name || input.toolName || '';
   const toolInput = input.tool_input || input.toolInput || {};
   const toolResponse = input.tool_response || input.toolResponse || input.output || '';
   const command = typeof toolInput.command === 'string' ? toolInput.command : '';
-  const output =
-    typeof toolResponse === 'string' ? toolResponse : JSON.stringify(toolResponse || '');
+  const output = outputText(toolResponse);
   const exitCode = exitCodeOf(toolResponse);
 
   const state = readState();
@@ -89,6 +106,7 @@ function main() {
   }
 
   let action = 0;
+  let event = null;
 
   if (toolName === 'Edit' || toolName === 'Write') {
     const room = Math.max(0, SESSION_EDIT_CAP - (state.sessionEditXp || 0));
@@ -103,6 +121,7 @@ function main() {
     }
 
     const outcome = testOutcome(command, output, exitCode);
+    event = classifyBash({ command, output, testOutcome: outcome, previousTestRun: state.lastTestRun });
     if (outcome === 'pass') {
       // A suite that was red and turned green is worth more -- it is the only
       // honest way to detect "something got fixed" without guessing by regex.
@@ -119,6 +138,14 @@ function main() {
   // XP from squeez savings: primary source, no cap. Can be negative exactly
   // once, on the re-base after a rate change.
   const savings = applySqueezSavings(state);
+
+  // Speech bubble, mood history, counters and unlocks. Never allowed to break
+  // the XP bookkeeping above.
+  try {
+    react(state, { event, now: new Date(), lang: currentLang(), random: randomSource() });
+  } catch {
+    /* fail-open: a reaction bug must not cost XP */
+  }
 
   writeState(state);
   const gained = capped + savings;

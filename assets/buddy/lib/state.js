@@ -59,6 +59,8 @@ function hatchIfNeeded() {
     // nothing instructs the model to emit that comment, so it is always null --
     // the bubble only turns on once the speech library lands.
     lastComment: null,
+    // The hatch day is the first active day (lib/achievements.js counters).
+    counters: { daysActive: 1 },
   };
   ensureDir();
   fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
@@ -142,6 +144,15 @@ function touchSession() {
   const idleDays = daysBetween(state.lastSessionDate, todayIso());
   const decayedIndex = applyDecay(state.xp, idleDays);
   state.effectiveRankIndex = decayedIndex;
+  // Lifetime counters for lib/achievements.js. A day counts once, the first
+  // time a session starts on it.
+  const counters = { sessions: 0, daysActive: 0, ...(state.counters || {}) };
+  counters.sessions += 1;
+  if (state.lastSessionDate !== todayIso()) counters.daysActive += 1;
+  state.counters = counters;
+  // Mood (lib/mood.js) is session-scoped: a new session starts calm.
+  state.sessionStartedAt = Date.now();
+  state.recentEvents = [];
   state.lastSessionDate = todayIso();
   state.sessionKey = null; // new session: the action XP cap restarts
   state.sessionXp = 0;

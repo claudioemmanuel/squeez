@@ -78,24 +78,8 @@ function fillBody(archetype, stage = 1) {
   return shape.lines.map((line) => fillFace(line, kit));
 }
 
-// ---------------------------------------------------------------------------
-// Status line silhouette: 4 fixed-width lines, because the HUD meters align on
-// that column. The stage can't change the size here — only the top line changes
-// (hatchling fluff / back / legendary crown).
-// ---------------------------------------------------------------------------
-
-const SIDE_TEMPLATE = ['   {TOP}', ' <({F})__', '  ( ._> /', "   `---'"];
-const SIDE_TOPS = ['_', '___', '___', '___', '\\|/'];
-const SIDE_WIDTH = 11; // fixed column: the status line meters align on it
-
-/** Side-art lines, already with the archetype face and fixed width. */
-function renderDuckArt(archetype, stage = 1) {
-  const kit = kitFor(archetype);
-  const top = SIDE_TOPS[Math.max(0, Math.min(SIDE_TOPS.length - 1, stage))];
-  return SIDE_TEMPLATE.map((line) =>
-    fillFace(line.replace('{TOP}', top), kit).padEnd(SIDE_WIDTH)
-  );
-}
+// Width budget of the one-line `--compact` status line (renderStatusline).
+const SIDE_WIDTH = 11;
 
 // ---------------------------------------------------------------------------
 // ANSI true-color (24-bit) per rarity. Shiny = palette alternating per line
@@ -166,7 +150,6 @@ module.exports = {
   STAGES,
   SIDE_WIDTH,
   fillBody,
-  renderDuckArt,
   hexToRgb,
   ansiFg,
   ANSI_RESET,

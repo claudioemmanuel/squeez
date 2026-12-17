@@ -6,7 +6,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { renderDuckArt, SLOT_KITS } = require('../lib/art');
 const {
   bar,
   heatHex,
@@ -16,31 +15,6 @@ const {
   buildHudLines,
 } = require('../lib/hud');
 const { configuredContextWindow } = require('../lib/squeez');
-
-test('arte de perfil tem largura fixa em todos os arquétipos', () => {
-  for (const archetype of Object.keys(SLOT_KITS)) {
-    const lines = renderDuckArt(archetype);
-    assert.strictEqual(lines.length, 4, `${archetype}: 4 linhas`);
-    for (const line of lines) {
-      assert.strictEqual([...line].length, 11, `${archetype}: coluna de 11 (\`${line}\`)`);
-    }
-  }
-});
-
-test('rosto do arquétipo aparece na cabeça', () => {
-  assert.ok(renderDuckArt('Grumbler')[1].includes('-ಠ'));
-  assert.ok(renderDuckArt('Motivator')[1].includes('^*'));
-});
-
-test('estágio muda o topo da silhueta sem mexer na largura', () => {
-  assert.ok(renderDuckArt('Sage', 0)[0].includes('_'));
-  assert.ok(renderDuckArt('Sage', 4)[0].includes('\\|/'), 'lendário ganha coroa');
-  for (let stage = 0; stage <= 4; stage++) {
-    for (const line of renderDuckArt('Sage', stage)) {
-      assert.strictEqual([...line].length, 11, `estágio ${stage}: coluna de 11`);
-    }
-  }
-});
 
 test('barra tem sempre 9 células e respeita o percentual', () => {
   assert.strictEqual([...bar(0)].length, 9);
@@ -205,4 +179,9 @@ test('tokens compactos', () => {
   assert.strictEqual(compactTokens(950), '950');
   assert.strictEqual(compactTokens(127_400), '127k');
   assert.strictEqual(compactTokens(1_000_000), '1.0M');
+});
+
+test('HUD context row no longer carries rank and XP (they sit under the duck)', () => {
+  const lines = buildHudLines({ ...HUD_ARGS, input: { cwd: os.tmpdir() }, usage: null });
+  assert.doesNotMatch(lines[3], /XP|Common I/);
 });

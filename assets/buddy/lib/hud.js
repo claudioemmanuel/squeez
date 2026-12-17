@@ -201,10 +201,9 @@ function usageRows(usage, ansi, lang) {
 
 /**
  * Builds the 4 lines of the right column.
- * `input` is the host JSON; `usage` comes from lib/usage.js (may be null);
- * `rank.label` comes already localized (lib/state.js currentRank).
+ * `input` is the host JSON; `usage` comes from lib/usage.js (may be null).
  */
-function buildHudLines({ input, usage, state, rank, ansi = true, lang = currentLang() }) {
+function buildHudLines({ input, usage, ansi = true, lang = currentLang() }) {
   const cwd = (input.workspace && input.workspace.current_dir) || input.cwd || process.cwd();
   const project = path.basename(cwd);
   const branch = gitBranch(cwd);
@@ -227,13 +226,8 @@ function buildHudLines({ input, usage, state, rank, ansi = true, lang = currentL
   const ctxPct = used == null ? null : Math.min(100, Math.round((used / window) * 100));
   const ctxSuffix = used == null ? '' : `${compactTokens(used)}/${compactTokens(window)}`;
 
-  const xp = `XP ${state.xp}`;
-  const tail = [
-    meter('ctx', ctxPct, ctxSuffix, ansi, lang),
-    dim('·', ansi),
-    paint(`${rank.label}`, rank.hex, ansi),
-    dim(`· ${xp}`, ansi),
-  ].join(' ');
+  // Rank and XP are drawn under the duck (statusline/statusline.js), not here.
+  const tail = meter('ctx', ctxPct, ctxSuffix, ansi, lang);
 
   const [first, second] = usageRows(usage, ansi, lang);
 

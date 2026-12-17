@@ -14,12 +14,15 @@ const { renderCard } = require('./lib/art');
 const { TOKENS_PER_XP } = require('./lib/squeez');
 const { RANKS, MAX_RANK_INDEX, daysBetween } = require('./lib/engine');
 const { currentLang, messages, archetypeLabel, rankLabel } = require('./lib/i18n');
+const { currentMood, moodLabel } = require('./lib/mood');
+const { ACHIEVEMENTS, achievementName, achievementDescription } = require('./lib/achievements');
+const { react } = require('./lib/reactor');
 
 const LANG = currentLang();
 const MSG = messages(LANG);
 
 function card(state, rank) {
-  return renderCard({
+  const art = renderCard({
     name: state.name,
     archetype: state.archetype,
     rankLabel: rank.label,
@@ -30,6 +33,21 @@ function card(state, rank) {
     ansi: false, // output goes to the conversation, not the terminal
     lang: LANG,
   });
+  return [
+    art,
+    MSG.mood(moodLabel(currentMood(state), LANG)),
+    MSG.achievementsCount({ got: Object.keys(state.achievements || {}).length, total: ACHIEVEMENTS.length }),
+  ].join('\n');
+}
+
+/** One line per achievement: `[x] Name (date)` unlocked, `[ ] Name: how` locked. */
+function achievementLines(state) {
+  const unlocked = state.achievements || {};
+  return ACHIEVEMENTS.map(({ id }) =>
+    unlocked[id]
+      ? `  [x] ${achievementName(id, LANG)} (${unlocked[id]})`
+      : `  [ ] ${achievementName(id, LANG)}: ${achievementDescription(id, LANG)}`
+  );
 }
 
 function br(n) {
@@ -91,6 +109,9 @@ function main() {
           MSG.savingsTotal(br(lifetime)),
           MSG.savingsNext({ left: br(nextXpAt - lifetime), rate: br(TOKENS_PER_XP) }),
           MSG.created(state.createdAt || '?'),
+          MSG.mood(moodLabel(currentMood(state), LANG)),
+          MSG.achievementsCount({ got: Object.keys(state.achievements || {}).length, total: ACHIEVEMENTS.length }),
+          ...achievementLines(state),
         ].join('\n')
       );
       return;
@@ -98,8 +119,11 @@ function main() {
     case 'pet': {
       // No XP effect, by design (inherited from the pet_buddy MCP).
       state.lastSessionDate = todayIso();
+      state.counters = { ...(state.counters || {}), pets: (Number(state.counters && state.counters.pets) || 0) + 1 };
+      const unlocked = react(state, { event: null, now: new Date(), lang: LANG });
       writeState(state);
       console.log(MSG.pet(state.name));
+      if (unlocked.length) console.log(state.lastComment);
       return;
     }
     case 'rename': {
