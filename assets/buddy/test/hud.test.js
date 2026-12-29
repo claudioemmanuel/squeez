@@ -185,3 +185,15 @@ test('HUD context row no longer carries rank and XP (they sit under the duck)', 
   const lines = buildHudLines({ ...HUD_ARGS, input: { cwd: os.tmpdir() }, usage: null });
   assert.doesNotMatch(lines[3], /XP|Common I/);
 });
+
+test('HUD strips terminal control sequences from repo and host text', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hud-'));
+  const cwd = path.join(dir, 'proj\x1b]52;c;ZXZpbA==\x07');
+  fs.mkdirSync(path.join(cwd, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, '.git', 'HEAD'), 'ref: refs/heads/ma\x1b[2Jin\n');
+  const input = { cwd, model: { display_name: 'M\x9b2J' } };
+  const [head] = buildHudLines({ ...HUD_ARGS, input, usage: null });
+  assert.doesNotMatch(head, /[\u0000-\u001f\u007f-\u009f]/);
+  assert.match(head, /^proj/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
