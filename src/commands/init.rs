@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::{
-    commands::{compress_md, focus, persona},
+    commands::{compress_md, focus, persona, update, update_check},
     config::Config,
     json_util, memory,
     session::{self, CurrentSession},
@@ -100,6 +100,7 @@ pub fn run(host: &HostSession) -> i32 {
     if cfg.auto_compress_md {
         let _ = compress_md::run_all_quietly();
     }
+    update_check::refresh_in_background(&session::squeez_dir(), &cfg, session::unix_now());
     // Warn if CLAUDE.md is larger than ~1K tokens (research recommendation).
     check_claude_md_size();
     code
@@ -134,6 +135,7 @@ pub fn run_copilot(host: &HostSession) -> i32 {
     if let Some(adapter) = adapter {
         let _ = adapter.inject_memory(&cfg, &summaries);
     }
+    update_check::refresh_in_background(Path::new(&base), &cfg, session::unix_now());
     // Suppress unused-variable warning when copilot adapter is absent at compile time.
     let _ = home;
 
@@ -179,6 +181,7 @@ pub fn run_for_host(host_name: &str, host: &HostSession) -> i32 {
 
     let summaries = memory::read_last_n(&mem, 3);
     let _ = adapter.inject_memory(&cfg, &summaries);
+    update_check::refresh_in_background(&data_dir, &cfg, session::unix_now());
 
     if cfg.auto_compress_md {
         let _ = compress_md::run_all_quietly();
@@ -377,6 +380,10 @@ pub fn run_with_dirs_for_host(
         crate::commands::doctor::quick_check(&crate::session::squeez_dir(), &settings, config);
 
     for l in banner_body(config, &summaries, stats_line, degraded) {
+        println!("{}", l);
+    }
+    // Read from the cache only; the entry points refresh it for next time.
+    if let Some(l) = update_check::take_notice(sessions_dir, config, update::current_version(), now) {
         println!("{}", l);
     }
     // The persona/focus text is normally injected into the host's auto-loaded

@@ -64,6 +64,7 @@ fn spawn_init(bin: &str, root: &Path, state: &Path) -> Child {
     Command::new(bin)
         .args(["init", "--host=opencode"])
         .env("HOME", &home)
+        .env("SQUEEZ_UPDATE_API_OVERRIDE", "file:///nonexistent") // no network
         .env("USERPROFILE", &home)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_STATE_HOME", root.join("xdg-state"))

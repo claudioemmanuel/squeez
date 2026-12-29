@@ -3,8 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::commands::update_check;
 use crate::json_util;
-use crate::session::home_dir;
+use crate::session::{self, home_dir};
 
 const REPO: &str = "claudioemmanuel/squeez";
 
@@ -15,6 +16,8 @@ pub fn run(args: &[String]) -> i32 {
         match a.as_str() {
             "--check" => check_only = true,
             "--insecure" => insecure = true,
+            // Internal: the detached half of the session-start notice.
+            "--refresh-cache" => return refresh_cache(),
             "-h" | "--help" => {
                 print_help();
                 return 0;
@@ -37,7 +40,9 @@ pub fn run(args: &[String]) -> i32 {
     };
 
     let latest_clean = latest.trim_start_matches('v');
-    if latest_clean == current {
+    update_check::store_latest(&session::sessions_dir(), latest_clean, session::unix_now());
+    // Not `!=`: a local build ahead of the release must not be "updated" back.
+    if !update_check::is_newer(latest_clean, current) {
         println!("squeez {}: already up to date", current);
         return 0;
     }
@@ -111,6 +116,18 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     0
+}
+
+/// `squeez update --refresh-cache`: fetch the latest version and cache it for
+/// the next session. Silent, and a failure leaves the old stamp in place.
+fn refresh_cache() -> i32 {
+    match fetch_latest_tag() {
+        Ok(tag) => {
+            update_check::store_latest(&session::sessions_dir(), &tag, session::unix_now());
+            0
+        }
+        Err(_) => 1,
+    }
 }
 
 fn print_help() {
@@ -253,9 +270,40 @@ fn install_target_path() -> PathBuf {
 // ── Network ────────────────────────────────────────────────────────────────
 
 fn fetch_latest_tag() -> Result<String, String> {
+    fetch_tag_from_api().or_else(|e| {
+        if std::env::var_os("SQUEEZ_UPDATE_API_OVERRIDE").is_some() {
+            return Err(e);
+        }
+        // The API allows 60 anonymous requests an hour per address, which a
+        // shared office address uses up. The releases page has no such limit
+        // and redirects to the latest tag.
+        let headers = curl_with(
+            &format!("{}/releases/latest", base_url()),
+            &["-I", "--max-time", "10"],
+        );
+        headers
+            .ok()
+            .and_then(|h| tag_from_redirect(&String::from_utf8_lossy(&h)))
+            .ok_or(e)
+    })
+}
+
+/// `v1.2.3` from the `location: …/releases/tag/v1.2.3` response header.
+fn tag_from_redirect(headers: &str) -> Option<String> {
+    headers.lines().find_map(|l| {
+        let (name, value) = l.split_once(':')?;
+        if !name.eq_ignore_ascii_case("location") {
+            return None;
+        }
+        let (_, tag) = value.trim().split_once("/releases/tag/")?;
+        Some(tag.to_string())
+    })
+}
+
+fn fetch_tag_from_api() -> Result<String, String> {
     // Try /releases/latest API endpoint first.
     let url = format!("{}/releases/latest", api_base());
-    let body = curl(&url)?;
+    let body = curl_with(&url, &["-L", "--max-time", "10"])?;
     let s = String::from_utf8_lossy(&body);
     if let Some(tag) = json_util::extract_str(&s, "tag_name") {
         return Ok(tag);
@@ -268,9 +316,15 @@ fn fetch_latest_tag() -> Result<String, String> {
 }
 
 pub fn curl(url: &str) -> Result<Vec<u8>, String> {
+    curl_with(url, &["-L"])
+}
+
+fn curl_with(url: &str, extra: &[&str]) -> Result<Vec<u8>, String> {
     let out = crate::spawn::helper("curl")
         // A redirect must not downgrade the download to plain HTTP.
-        .args(["-fsSL", "--proto-redir", "=https", "-A", "squeez-update", url])
+        .args(["-fsS", "--proto-redir", "=https", "-A", "squeez-update"])
+        .args(extra)
+        .arg(url)
         .output()
         .map_err(|e| format!("curl spawn: {}", e))?;
     if !out.status.success() {
@@ -439,6 +493,14 @@ mod tests {
             t,
             "macos-universal" | "linux-x86_64" | "linux-aarch64" | "windows-x86_64"
         ));
+    }
+
+    #[test]
+    fn the_releases_page_redirect_names_the_latest_tag() {
+        let h = "HTTP/2 302 \r\nserver: github.com\r\nLocation: https://github.com/o/r/releases/tag/v1.51.1\r\n\r\n";
+        assert_eq!(tag_from_redirect(h).as_deref(), Some("v1.51.1"));
+        // A repository without releases redirects to the plain list.
+        assert_eq!(tag_from_redirect("location: https://github.com/o/r/releases\r\n"), None);
     }
 
     #[test]

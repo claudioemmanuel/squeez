@@ -40,8 +40,10 @@ Each puts the binary at `~/.claude/squeez/bin/squeez` and runs `squeez setup`, w
 squeez setup --host=claude-code,codex   # register only these hosts (or SQUEEZ_HOSTS=…)
 squeez uninstall [--host=<slug>]        # remove hooks; sessions and config.ini are kept
 squeez update [--check]                 # self-update, SHA256-verified
-squeez doctor                           # health check: hooks, registration, config, host contract
+squeez doctor                           # health check: version, hooks, registration, config, host contract
 ```
+
+> **On 1.51.1 or older? Run `squeez update` once.** Those versions do not show you when a new release is out. Later versions check once a day in the background and tell you at session start until you update (`update_check = false` turns it off).
 
 | Host | Bash | Read/Grep limits | Session memory | Notes |
 |---|---|---|---|---|
@@ -159,6 +161,7 @@ auto_compress_md         = true
 buddy                    = true     # the status-line companion
 lang                     = en       # en | pt
 memory_retention_days    = 30
+update_check             = true     # daily background check for a new release, announced at session start
 flag_force               = env      # env | full | off — formatting env vars (NO_COLOR, AI_AGENT, …)
 ```
 

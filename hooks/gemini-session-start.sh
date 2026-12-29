@@ -14,4 +14,5 @@ fi
 [ ! -x "$SQUEEZ" ] && exit 0
 
 export SQUEEZ_DIR="$HOME/.gemini/squeez"
-"$SQUEEZ" init --host=gemini 2>/dev/null || true
+# `session-output` turns an update notice in the banner into a `systemMessage`.
+{ "$SQUEEZ" init --host=gemini 2>/dev/null || true; } | "$SQUEEZ" hook session-output 2>/dev/null || true

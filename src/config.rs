@@ -183,6 +183,9 @@ pub struct Config {
     /// stale relative to newer session activity (tracking dead while sessions
     /// run). 0 = disable the freshness check. Default: 3.
     pub doctor_stale_days: u64,
+    /// Look for a new squeez release once a day, in the background, and say so
+    /// at session start until it is installed. Default: true.
+    pub update_check: bool,
     // ── Workflow abuse prevention (audit findings) ───────────────────────────
     /// Seconds of inactivity before warning that the 5-min ephemeral cache may
     /// have expired. Warn at 4.5 min so the user can act before the rebuild hits.
@@ -359,6 +362,7 @@ impl Default for Config {
             retrieve_soften_rate: 0.2,
             quota_error_threshold: 2,
             doctor_stale_days: 3,
+            update_check: true,
             cache_idle_warn_secs: 270,
             parallel_agent_burst_window_secs: 120,
             parallel_agent_burst_threshold: 5,
@@ -601,6 +605,7 @@ impl Config {
                     "doctor_stale_days" => {
                         c.doctor_stale_days = v.parse().unwrap_or(c.doctor_stale_days)
                     }
+                    "update_check" => c.update_check = v == "true",
                     "cache_idle_warn_secs" => {
                         c.cache_idle_warn_secs =
                             v.parse().unwrap_or(c.cache_idle_warn_secs)

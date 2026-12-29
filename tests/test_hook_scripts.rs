@@ -129,6 +129,8 @@ fn run_real(script: &str, payload: &str, home: &Path) -> String {
         .env("SQUEEZ_BIN", env!("CARGO_BIN_EXE_squeez"))
         .env("HOME", home)
         .env_remove("SQUEEZ_DIR")
+        // session-start.sh checks for a new release: no network from a test.
+        .env("SQUEEZ_UPDATE_API_OVERRIDE", "file:///nonexistent")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -229,13 +231,7 @@ fn session_start_warns_only_when_settings_lost_the_hooks() {
         return;
     }
     let home = tmp();
-    // Skip the once-a-day update check: no network from a test.
     std::fs::create_dir_all(home.join(".claude/squeez")).unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    std::fs::write(home.join(".claude/squeez/.update-check-ts"), now.to_string()).unwrap();
     let settings = home.join(".claude/settings.json");
     let warning = "WARNING: hooks not registered";
 
