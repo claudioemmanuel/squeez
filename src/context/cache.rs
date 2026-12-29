@@ -851,7 +851,8 @@ impl SessionContext {
         shingles: Vec<u64>,
     ) {
         let short = short_hex(output_hash);
-        let cmd_short: String = cmd.chars().take(40).collect();
+        let cmd_short: String =
+            crate::context::sensitive::redact_command(cmd).chars().take(40).collect();
         self.call_log.push(CallEntry {
             call_n,
             cmd_short,

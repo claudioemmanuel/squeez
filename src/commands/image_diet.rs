@@ -156,11 +156,11 @@ pub fn shrink(data: &str, media_type: &str, max_edge: u32, store: &Path) -> Opti
         "image/jpeg" | "image/jpg" => "jpg",
         _ => return None,
     };
-    std::fs::create_dir_all(store).ok()?;
+    crate::session::create_private_dir(store).ok()?;
     let fp = crate::context::hash::fnv1a_64(data.as_bytes());
     let original = store.join(format!("{fp:016x}.{ext}"));
     if !original.is_file() {
-        std::fs::write(&original, &bytes).ok()?;
+        crate::session::write_private(&original, &bytes).ok()?;
     }
     let tmp = store.join(format!("{fp:016x}.{}.small.{ext}", std::process::id()));
     let ok = resize(&original, &tmp, max_edge);

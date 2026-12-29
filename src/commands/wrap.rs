@@ -836,7 +836,9 @@ pub fn run(cmd_str: &str) -> i32 {
 
     // ── Artifact capture + session tracking ───────────────────────────────
     let files      = extract_file_paths(&combined);
-    let errors     = extract_errors(&combined);
+    // Persisted verbatim in the session log and context file.
+    let mut errors = extract_errors(&combined);
+    errors.retain(|e| context::sensitive::is_sensitive(e).is_none());
     let git_events = extract_git_events(cmd_str, &combined);
     let test_sum   = extract_test_summary(&combined);
 
@@ -1294,7 +1296,7 @@ pub(crate) fn record_bash_event(
     let event = format!(
         "{{\"type\":\"bash\",\"cmd\":\"{}\",\"in_tk\":{},\"out_tk\":{},\
 \"files\":{},\"errors\":{},\"git\":{},\"test_summary\":\"{}\",\"forced\":\"{}\",\"ts\":{}}}",
-        json_util::escape_str(cmd),
+        json_util::escape_str(&crate::context::sensitive::redact_command(cmd)),
         in_tk, out_tk,
         json_util::str_array(files),
         json_util::str_array(errors),

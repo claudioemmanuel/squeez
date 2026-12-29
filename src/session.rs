@@ -26,6 +26,33 @@ pub fn memory_dir() -> PathBuf {
     squeez_dir().join("memory")
 }
 
+/// Create `dir` (and parents) and make it readable by this user only. Tool
+/// output, command lines and session history live in these directories. Also
+/// tightens a directory an older version created with the default mode.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    Ok(())
+}
+
+/// `fs::write`, creating the file readable by this user only.
+pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)?.write_all(contents)
+}
+
 /// Atomically claim a one-shot advisory key. Returns `true` for the first
 /// caller and `false` for every later one, for the life of the session.
 ///

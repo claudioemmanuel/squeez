@@ -110,7 +110,7 @@ fn index_path(dir: &Path, id: &str) -> PathBuf {
 /// failure here only means that blob is unsearchable, not unretrievable.
 pub fn write_index_in(dir: &Path, id: &str, content: &str) {
     let entry = build_index(content);
-    let _ = std::fs::write(index_path(dir, id), serialize(&entry));
+    let _ = crate::session::write_private(&index_path(dir, id), serialize(&entry).as_bytes());
 }
 
 /// Removes the sidecar index for `id` (called when its blob is pruned, so

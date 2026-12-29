@@ -177,7 +177,8 @@ pub fn run_filter_with(
     };
 
     let files = crate::commands::wrap::extract_file_paths(raw);
-    let errors = crate::commands::wrap::extract_errors(raw);
+    let mut errors = crate::commands::wrap::extract_errors(raw);
+    errors.retain(|e| crate::context::sensitive::is_sensitive(e).is_none());
     let git = crate::commands::wrap::extract_git_events_pub(cmd, raw);
     let test_sum = crate::commands::wrap::extract_test_summary(raw);
 

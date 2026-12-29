@@ -82,8 +82,8 @@ pub fn run(host: &HostSession) -> i32 {
     let sessions = session::sessions_dir();
     crate::context::cache::prune_session_contexts(&sessions, 7 * 86400);
     let mem = session::memory_dir();
-    let _ = std::fs::create_dir_all(&sessions);
-    let _ = std::fs::create_dir_all(&mem);
+    let _ = session::create_private_dir(&sessions);
+    let _ = session::create_private_dir(&mem);
     let adapter = crate::hosts::find("claude-code");
     let in_memory_file = adapter
         .as_ref()
@@ -116,8 +116,8 @@ pub fn run_copilot(host: &HostSession) -> i32 {
         .unwrap_or_else(|_| format!("{}/.copilot/squeez", home));
     let sessions = std::path::PathBuf::from(&base).join("sessions");
     let mem = std::path::PathBuf::from(&base).join("memory");
-    let _ = std::fs::create_dir_all(&sessions);
-    let _ = std::fs::create_dir_all(&mem);
+    let _ = session::create_private_dir(&sessions);
+    let _ = session::create_private_dir(&mem);
 
     // Load config from the copilot squeez dir
     let cfg = load_config_from(&base);
@@ -170,8 +170,8 @@ pub fn run_for_host(host_name: &str, host: &HostSession) -> i32 {
     let data_dir = adapter.data_dir();
     let sessions = data_dir.join("sessions");
     let mem = data_dir.join("memory");
-    let _ = std::fs::create_dir_all(&sessions);
-    let _ = std::fs::create_dir_all(&mem);
+    let _ = session::create_private_dir(&sessions);
+    let _ = session::create_private_dir(&mem);
     let cfg = load_config_from(&data_dir.to_string_lossy());
 
     let code =
