@@ -315,7 +315,7 @@ pub fn write_summary(memory_dir: &Path, summary: &Summary) {
         .append(true)
         .open(&path)
     {
-        let _ = writeln!(f, "{}", summary.to_jsonl_line());
+        let _ = writeln!(f, "{}", crate::context::sensitive::redact_json(&summary.to_jsonl_line()));
     }
     // Append to index
     let idx_path = index_path(memory_dir);

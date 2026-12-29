@@ -1204,7 +1204,9 @@ const MAX_FILE_PATHS: usize = 100;
 pub fn extract_file_paths(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for word in text.split_whitespace() {
+    // A token can look like a path once split from its `Authorization:` header.
+    let lines = text.lines().filter(|l| context::sensitive::is_sensitive(l).is_none());
+    for word in lines.flat_map(str::split_whitespace) {
         if out.len() >= MAX_FILE_PATHS {
             break;
         }
@@ -1235,16 +1237,16 @@ pub fn extract_errors(text: &str) -> Vec<String> {
                 || t.starts_with("fatal:") || t.starts_with("panic:")
         })
         .take(3)
-        .map(|l| l.trim().chars().take(120).collect())
+        .map(|l| context::sensitive::clip(l, 120))
         .collect()
 }
 
 pub fn extract_test_summary(text: &str) -> String {
     for line in text.lines() {
         let l = line.trim();
-        if l.starts_with("test result:") { return l.chars().take(80).collect(); }
-        if l.contains(" passed") && l.contains(" failed") { return l.chars().take(80).collect(); }
-        if l.starts_with("PASSED") || l.starts_with("FAILED") { return l.chars().take(80).collect(); }
+        if l.starts_with("test result:") { return context::sensitive::clip(l, 80); }
+        if l.contains(" passed") && l.contains(" failed") { return context::sensitive::clip(l, 80); }
+        if l.starts_with("PASSED") || l.starts_with("FAILED") { return context::sensitive::clip(l, 80); }
     }
     String::new()
 }
@@ -1264,7 +1266,7 @@ fn extract_git_events(cmd: &str, text: &str) -> Vec<String> {
             t.chars().take(7).count() == 7 && t.chars().take(7).all(|c| c.is_ascii_hexdigit())
         })
         .take(5)
-        .map(|l| l.trim().chars().take(100).collect())
+        .map(|l| context::sensitive::clip(l, 100))
         .collect()
 }
 
@@ -1294,7 +1296,7 @@ pub(crate) fn record_bash_event(
     let event = format!(
         "{{\"type\":\"bash\",\"cmd\":\"{}\",\"in_tk\":{},\"out_tk\":{},\
 \"files\":{},\"errors\":{},\"git\":{},\"test_summary\":\"{}\",\"forced\":\"{}\",\"ts\":{}}}",
-        json_util::escape_str(cmd),
+        json_util::escape_str(&crate::context::sensitive::redact_command(cmd)),
         in_tk, out_tk,
         json_util::str_array(files),
         json_util::str_array(errors),

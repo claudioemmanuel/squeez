@@ -71,7 +71,7 @@ impl HandlerStats {
     }
 
     pub fn save(&self, sessions_dir: &Path) {
-        let _ = std::fs::create_dir_all(sessions_dir);
+        let _ = crate::session::create_private_dir(sessions_dir);
         let path = sessions_dir.join("handler_stats.json");
         let tmp = path.with_extension("json.tmp");
         let json = format!(
@@ -82,6 +82,7 @@ impl HandlerStats {
             json_util::u64_array(&self.out_tokens),
             json_util::u64_array(&self.retrieves),
         );
+        let json = crate::context::sensitive::redact_json(&json);
         #[cfg(unix)]
         {
             use std::io::Write;
@@ -98,7 +99,7 @@ impl HandlerStats {
         }
         #[cfg(not(unix))]
         {
-            let _ = std::fs::write(&tmp, &json);
+            let _ = std::fs::write(&tmp, json.as_bytes());
         }
         let _ = std::fs::rename(&tmp, &path);
     }

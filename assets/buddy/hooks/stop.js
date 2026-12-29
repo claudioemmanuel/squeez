@@ -45,7 +45,8 @@ function main() {
     const match = text.match(COMMENT_PATTERN);
     if (match) {
       const state = readState();
-      state.lastComment = match[1].slice(0, 200);
+      // Drawn in the user's terminal: no control characters from model text.
+      state.lastComment = match[1].replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 200);
       state.lastCommentAt = Date.now();
       writeState(state);
     }

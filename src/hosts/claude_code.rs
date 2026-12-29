@@ -444,8 +444,8 @@ impl HostAdapter for ClaudeCodeAdapter {
         let bin = bin_dir_for(&data);
         std::fs::create_dir_all(&hooks)?;
         std::fs::create_dir_all(&bin)?;
-        std::fs::create_dir_all(data.join("sessions"))?;
-        std::fs::create_dir_all(data.join("memory"))?;
+        crate::session::create_private_dir(&data.join("sessions"))?;
+        crate::session::create_private_dir(&data.join("memory"))?;
 
         write_hook(&hooks, "pretooluse.sh", PRETOOLUSE_SCRIPT)?;
         write_hook(&hooks, "session-start.sh", SESSION_START_SCRIPT)?;

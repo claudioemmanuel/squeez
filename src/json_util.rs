@@ -647,7 +647,7 @@ pub fn parse_value(input: &str) -> Option<JsonValue> {
     let chars: Vec<char> = input.chars().collect();
     let mut pos = 0usize;
     skip_ws(&chars, &mut pos);
-    let v = parse_val(&chars, &mut pos)?;
+    let v = parse_val(&chars, &mut pos, 0)?;
     Some(v)
 }
 
@@ -662,11 +662,18 @@ fn matches_lit(c: &[char], pos: usize, lit: &str) -> bool {
     pos + lit.len() <= c.len() && c[pos..pos + lit.len()] == lit[..]
 }
 
-fn parse_val(c: &[char], pos: &mut usize) -> Option<JsonValue> {
+/// Deepest nesting accepted. The parser recurses, and its input is tool output:
+/// without a limit a result of `[[[[…` overflowed the stack and aborted the hook.
+const MAX_DEPTH: usize = 256;
+
+fn parse_val(c: &[char], pos: &mut usize, depth: usize) -> Option<JsonValue> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
     skip_ws(c, pos);
     match *c.get(*pos)? {
-        '{' => parse_obj(c, pos),
-        '[' => parse_arr(c, pos),
+        '{' => parse_obj(c, pos, depth + 1),
+        '[' => parse_arr(c, pos, depth + 1),
         '"' => parse_str(c, pos).map(JsonValue::Str),
         't' if matches_lit(c, *pos, "true") => {
             *pos += 4;
@@ -684,7 +691,7 @@ fn parse_val(c: &[char], pos: &mut usize) -> Option<JsonValue> {
     }
 }
 
-fn parse_obj(c: &[char], pos: &mut usize) -> Option<JsonValue> {
+fn parse_obj(c: &[char], pos: &mut usize, depth: usize) -> Option<JsonValue> {
     *pos += 1; // consume '{'
     let mut fields = Vec::new();
     skip_ws(c, pos);
@@ -703,7 +710,7 @@ fn parse_obj(c: &[char], pos: &mut usize) -> Option<JsonValue> {
             return None;
         }
         *pos += 1;
-        let val = parse_val(c, pos)?;
+        let val = parse_val(c, pos, depth)?;
         fields.push((key, val));
         skip_ws(c, pos);
         match c.get(*pos)? {
@@ -720,7 +727,7 @@ fn parse_obj(c: &[char], pos: &mut usize) -> Option<JsonValue> {
     Some(JsonValue::Obj(fields))
 }
 
-fn parse_arr(c: &[char], pos: &mut usize) -> Option<JsonValue> {
+fn parse_arr(c: &[char], pos: &mut usize, depth: usize) -> Option<JsonValue> {
     *pos += 1; // consume '['
     let mut items = Vec::new();
     skip_ws(c, pos);
@@ -729,7 +736,7 @@ fn parse_arr(c: &[char], pos: &mut usize) -> Option<JsonValue> {
         return Some(JsonValue::Arr(items));
     }
     loop {
-        items.push(parse_val(c, pos)?);
+        items.push(parse_val(c, pos, depth)?);
         skip_ws(c, pos);
         match c.get(*pos)? {
             ',' => {

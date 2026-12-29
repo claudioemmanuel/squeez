@@ -5,7 +5,7 @@
  * Delegates all arguments to the native binary at ~/.claude/squeez/bin/squeez.
  * Auto-installs if the binary is missing (e.g. after `npx squeez`).
  */
-const { execFileSync, execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -17,23 +17,12 @@ const BINARY = path.join(
 
 if (!fs.existsSync(BINARY)) {
   process.stderr.write('squeez: binary not found — running installer...\n');
-  if (process.platform === 'win32') {
-    process.stderr.write('squeez: on Windows, download from https://github.com/claudioemmanuel/squeez/releases\n');
-    process.exit(1);
-  }
+  // install.js verifies the release checksum on every path it takes.
   try {
-    execSync(
-      'curl -fsSL https://raw.githubusercontent.com/claudioemmanuel/squeez/main/install.sh | sh',
-      { stdio: 'inherit' }
-    );
-  } catch (_) {
-    // If curl failed, try running install.js alongside this file
-    try {
-      require(path.join(__dirname, 'install.js'));
-    } catch (e) {
-      process.stderr.write(`squeez: installation failed: ${e.message}\n`);
-      process.exit(1);
-    }
+    execFileSync(process.execPath, [path.join(__dirname, 'install.js')], { stdio: 'inherit' });
+  } catch (e) {
+    process.stderr.write(`squeez: installation failed: ${e.message}\n`);
+    process.exit(1);
   }
 }
 

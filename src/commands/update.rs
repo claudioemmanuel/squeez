@@ -269,7 +269,8 @@ fn fetch_latest_tag() -> Result<String, String> {
 
 pub fn curl(url: &str) -> Result<Vec<u8>, String> {
     let out = crate::spawn::helper("curl")
-        .args(["-fsSL", "-A", "squeez-update", url])
+        // A redirect must not downgrade the download to plain HTTP.
+        .args(["-fsSL", "--proto-redir", "=https", "-A", "squeez-update", url])
         .output()
         .map_err(|e| format!("curl spawn: {}", e))?;
     if !out.status.success() {
@@ -294,7 +295,8 @@ pub fn find_expected_sha(text: &str, filename: &str) -> Option<String> {
         let mut parts = line.split_whitespace();
         let hash = parts.next()?;
         let name = parts.next()?;
-        if name.ends_with(filename) || name == filename {
+        // `sha256sum -b` marks binary mode with a leading `*`.
+        if name.trim_start_matches('*') == filename {
             return Some(hash.to_string());
         }
     }
@@ -457,6 +459,8 @@ mod tests {
             Some("f00d".to_string())
         );
         assert_eq!(find_expected_sha(text, "squeez-windows-x86_64.exe"), None);
+        let other = "bad  not-squeez-linux-x86_64\ngood *squeez-linux-x86_64\n";
+        assert_eq!(find_expected_sha(other, "squeez-linux-x86_64"), Some("good".to_string()));
     }
 
     #[test]

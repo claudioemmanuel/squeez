@@ -199,10 +199,10 @@ fn store_guarded_in(dir: &Path, content: &str) -> Result<String, &'static str> {
 
 fn store_in(dir: &Path, content: &str) -> Option<String> {
     let id = format!("{:016x}", fnv1a_64(content.as_bytes()));
-    std::fs::create_dir_all(dir).ok()?;
+    crate::session::create_private_dir(dir).ok()?;
     // Rewriting an existing blob is fine — it refreshes the mtime so an output
     // the model keeps re-encountering stays alive past the TTL.
-    std::fs::write(dir.join(&id), content).ok()?;
+    crate::session::write_private(&dir.join(&id), content.as_bytes()).ok()?;
     // Sidecar index (E4) — best-effort; a failure here only means this blob
     // is unsearchable, not unretrievable, so it's never let block the store.
     crate::context::stash_index::write_index_in(dir, &id, content);
@@ -271,6 +271,22 @@ fn prune_in(dir: &Path, ttl_secs: u64) -> (usize, u64) {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn stash_is_readable_by_the_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp("perms");
+        // A directory left behind by an older version, with the default mode.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let id = store_in(&dir, "some output").unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join(&id)), 0o600);
+        assert_eq!(mode(&dir.join(format!("{id}.idx"))), 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn first_retrieve_credits_origin_once() {

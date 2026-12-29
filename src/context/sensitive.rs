@@ -14,11 +14,10 @@
 //! against false positives) over exhaustive — this is a first line of
 //! defense against accidental verbatim persistence, not a full DLP scanner.
 
-/// Only the first 64 KiB is scanned — secrets that matter overwhelmingly
-/// appear near the top of a file (top of `.env`, top of a key file) or
-/// within the truncated error/blob text this guard runs on, and this bounds
-/// worst-case scan cost on large tool outputs.
-const SCAN_CAP_BYTES: usize = 64 * 1024;
+/// Upper bound on the scan: `wrap` captures at most 10 MiB per stream, so this
+/// covers everything it can stash. (A 64 KiB cap let a secret further down a
+/// large output be stashed verbatim.)
+const SCAN_CAP_BYTES: usize = 20 * 1024 * 1024;
 
 /// Scan `text` for credential-shaped content. Returns the matched class name
 /// (stable, for logging/tests) or `None` if nothing tripped. Callers should
@@ -30,7 +29,49 @@ pub fn is_sensitive(text: &str) -> Option<&'static str> {
         end -= 1;
     }
     let scan = &text[..end];
+    credential_shape(scan).or_else(|| has_dotenv_bulk_secrets(scan).then_some("dotenv-bulk-secrets"))
+}
 
+/// The literal each single-match class below starts from. Listing it here lets one pass rule
+/// out the usual clean text instead of one search per literal.
+const NEEDLES: [&str; 27] = [
+    "-----BEGIN", "AKIA", "ASIA", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-",
+    "xoxp-", "xoxa-", "xoxr-", "xoxs-", "xapp-", "sk-", "glpat-", "sk_live_", "rk_live_", "npm_",
+    "hf_", "AIza", "uthorization", "eyJ", "://", "aws_secret_access_key", "AWS_SECRET_ACCESS_KEY",
+];
+
+/// Bit `second` of entry `first`: some needle starts with those two bytes.
+static NEEDLE_STARTS: [u128; 128] = {
+    let mut table = [0u128; 128];
+    let mut i = 0;
+    while i < NEEDLES.len() {
+        let n = NEEDLES[i].as_bytes();
+        table[n[0] as usize] |= 1 << n[1];
+        i += 1;
+    }
+    table
+};
+
+fn has_any_needle(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.windows(2).enumerate().any(|(i, w)| {
+        w[0] < 128
+            && w[1] < 128
+            && NEEDLE_STARTS[w[0] as usize] >> w[1] & 1 == 1
+            && NEEDLES.iter().any(|n| b[i..].starts_with(n.as_bytes()))
+    })
+}
+
+/// The classes a single match decides, wherever it stands in `scan`.
+fn credential_shape(scan: &str) -> Option<&'static str> {
+    if has_any_needle(scan) {
+        return credential_class(scan);
+    }
+    debug_assert_eq!(credential_class(scan), None, "class without an entry in NEEDLES");
+    None
+}
+
+fn credential_class(scan: &str) -> Option<&'static str> {
     if has_private_key_block(scan) {
         return Some("private-key-block");
     }
@@ -46,16 +87,91 @@ pub fn is_sensitive(text: &str) -> Option<&'static str> {
     if has_api_secret_key(scan) {
         return Some("api-secret-key");
     }
-    if has_bearer_token(scan) {
+    if has_vendor_token(scan) {
+        return Some("vendor-token");
+    }
+    if has_auth_header(scan) {
         return Some("bearer-token");
+    }
+    if has_jwt(scan) {
+        return Some("jwt");
+    }
+    if has_url_password(scan) {
+        return Some("url-password");
     }
     if has_aws_secret_line(scan) {
         return Some("aws-secret-line");
     }
-    if has_dotenv_bulk_secrets(scan) {
-        return Some("dotenv-bulk-secrets");
-    }
     None
+}
+
+/// `cmd` as it may be written to disk: unchanged, or only its program name when
+/// the command line itself carries a credential (`curl -H 'Authorization: …'`).
+pub fn redact_command(cmd: &str) -> std::borrow::Cow<'_, str> {
+    match is_sensitive(cmd) {
+        None => cmd.into(),
+        Some(class) => {
+            // Skip leading `TOKEN=… ` assignments: they are the secret.
+            let program = cmd.split_whitespace().find(|w| !w.contains('=')).unwrap_or("cmd");
+            let program = if is_sensitive(program).is_some() { "cmd" } else { program };
+            format!("{program} [redacted: {class}]").into()
+        }
+    }
+}
+
+/// The first `max` characters of `line`, or a placeholder when the line carries
+/// a credential. The whole line is checked: cut first, `https://user:secret@…`
+/// loses the `@` that makes it recognisable.
+pub fn clip(line: &str, max: usize) -> String {
+    match is_sensitive(line) {
+        None => line.trim().chars().take(max).collect(),
+        Some(class) => format!("(redacted: {class})"),
+    }
+}
+
+/// `json` as it may be written to disk: every string literal that carries a
+/// credential is replaced, everything else is byte-identical. Applied where
+/// state is written (session log, context file, summaries), so a field added
+/// later is covered without having to remember this guard.
+///
+/// Works on the text, not on parsed values: context files hold 64-bit hashes
+/// that a round trip through `f64` would corrupt.
+pub fn redact_json(json: &str) -> std::borrow::Cow<'_, str> {
+    let b = json.as_bytes();
+    let mut out = String::new();
+    let mut from = 0;
+    let mut i = 0;
+    while let Some(open) = b[i..].iter().position(|c| *c == b'"').map(|p| p + i + 1) {
+        let mut end = open;
+        let (mut alpha, mut escaped) = (false, false);
+        while end < b.len() && b[end] != b'"' {
+            alpha |= b[end].is_ascii_alphabetic();
+            escaped |= b[end] == b'\\';
+            end += if b[end] == b'\\' { 2 } else { 1 };
+        }
+        let end = end.min(b.len());
+        // Digits-only literals (hashes, shingle sketches) cannot match.
+        if alpha && end - open >= 12 {
+            let raw = json.get(open..end).unwrap_or_default();
+            let class = if escaped {
+                is_sensitive(&crate::json_util::unescape_str(raw))
+            } else {
+                is_sensitive(raw)
+            };
+            if let Some(class) = class {
+                out.push_str(&json[from..open]);
+                // No brackets: the flat array reader stops at the first `]`.
+                out.push_str(&format!("(redacted: {class})"));
+                from = end;
+            }
+        }
+        i = (end + 1).min(b.len());
+    }
+    if from == 0 {
+        return json.into();
+    }
+    out.push_str(&json[from..]);
+    out.into()
 }
 
 /// Tier 2 (E7): command/path substrings worth a heads-up even when the
@@ -87,14 +203,10 @@ fn is_upper_alnum(c: u8) -> bool {
 }
 
 /// First byte offset of `needle` in `hay` at or after `from`, or `None`.
-fn find_from(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if needle.is_empty() || from > hay.len() {
-        return None;
-    }
-    hay[from..]
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .map(|p| p + from)
+/// Needles are ASCII, so a match (and the byte after its start) is always a
+/// char boundary.
+fn find_from(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    hay.get(from..)?.find(needle).map(|p| p + from)
 }
 
 /// Length of the contiguous run starting at `start` whose bytes satisfy
@@ -109,10 +221,10 @@ fn run_len(b: &[u8], start: usize, charset: impl Fn(u8) -> bool) -> usize {
 
 /// True if any occurrence of `prefix` is immediately followed by a run of
 /// `charset` bytes at least `min_len` long.
-fn has_token_after(s: &str, prefix: &[u8], min_len: usize, charset: impl Fn(u8) -> bool) -> bool {
+fn has_token_after(s: &str, prefix: &str, min_len: usize, charset: impl Fn(u8) -> bool) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
-    while let Some(pos) = find_from(b, prefix, i) {
+    while let Some(pos) = find_from(s, prefix, i) {
         let start = pos + prefix.len();
         if run_len(b, start, &charset) >= min_len {
             return true;
@@ -138,33 +250,71 @@ fn has_private_key_block(s: &str) -> bool {
 /// upper-alnum) stop this from firing on a substring of some longer
 /// uppercase-alnum token.
 fn has_aws_access_key(s: &str) -> bool {
+    has_aws_key_id(s, "AKIA") || has_aws_key_id(s, "ASIA")
+}
+
+fn has_aws_key_id(s: &str, prefix: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
-    while let Some(pos) = find_from(b, b"AKIA", i) {
+    while let Some(pos) = find_from(s, prefix, i) {
         let start = pos + 4;
-        let pre_ok = pos == 0 || !is_upper_alnum(b[pos - 1]);
+        // Continue after the whole run: rescanning it at every `AKIA` inside is
+        // quadratic. The run ends at a non-member, so its end needs no check.
         let len = run_len(b, start, is_upper_alnum);
-        let post_ok = start + len >= b.len() || !is_upper_alnum(b[start + len]);
-        if pre_ok && post_ok && len >= 16 {
+        if len >= 16 && (pos == 0 || !is_upper_alnum(b[pos - 1])) {
             return true;
         }
-        i = pos + 1;
+        i = start + len;
     }
     false
 }
 
-/// GitHub tokens: classic `ghp_` (personal access token) and fine-grained
+/// GitHub tokens: `ghp_` (classic personal access token), `gho_`/`ghu_`/
+/// `ghs_`/`ghr_` (OAuth, app, Actions, refresh) and fine-grained
 /// `github_pat_`, each followed by a long run of token characters.
 fn has_github_token(s: &str) -> bool {
-    has_token_after(s, b"ghp_", 20, is_alnum)
-        || has_token_after(s, b"github_pat_", 20, |c| is_alnum(c) || c == b'_')
+    ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"].iter().any(|p| has_token_after(s, p, 20, is_alnum))
+        || has_token_after(s, "github_pat_", 20, |c| is_alnum(c) || c == b'_')
 }
 
 /// Slack tokens: bot (`xoxb-`) and user (`xoxp-`) prefixes, followed by the
 /// dash-separated alphanumeric segments Slack issues.
 fn has_slack_token(s: &str) -> bool {
-    has_token_after(s, b"xoxb-", 10, |c| is_alnum(c) || c == b'-')
-        || has_token_after(s, b"xoxp-", 10, |c| is_alnum(c) || c == b'-')
+    ["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "xapp-"]
+        .iter()
+        .any(|p| has_token_after(s, p, 10, |c| is_alnum(c) || c == b'-'))
+}
+
+/// Tokens whose vendor prefix is distinctive enough to match on its own.
+fn has_vendor_token(s: &str) -> bool {
+    let word = |c: u8| is_alnum(c) || c == b'-' || c == b'_';
+    // Current Anthropic/OpenAI/OpenRouter keys carry dashes, which the plain
+    // `sk-` + alphanumeric rule stops at.
+    ["sk-ant-", "sk-proj-", "sk-svcacct-", "sk-admin-", "sk-or-", "glpat-"]
+        .iter()
+        .any(|p| has_token_after(s, p, 20, word))
+        || ["sk_live_", "rk_live_"].iter().any(|p| has_token_after(s, p, 16, is_alnum))
+        || ["npm_", "hf_"].iter().any(|p| has_token_after(s, p, 30, is_alnum))
+        || has_token_after(s, "AIza", 35, word)
+}
+
+/// `scheme://user:password@host`, as in a git remote or a database URL.
+/// Placeholders (`$PASS`, `<password>`, `***`) and short values are ignored.
+fn has_url_password(s: &str) -> bool {
+    let mut i = 0;
+    while let Some(pos) = find_from(s, "://", i) {
+        i = pos + 3;
+        let authority = s[i..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '`' | '?' | '#'))
+            .next()
+            .unwrap_or("");
+        let Some((userinfo, _host)) = authority.rsplit_once('@') else { continue };
+        let Some((_user, password)) = userinfo.split_once(':') else { continue };
+        if password.len() >= 8 && !password.contains(['$', '{', '<', '*', '[']) {
+            return true;
+        }
+    }
+    false
 }
 
 /// OpenAI/Anthropic-style secret keys: `sk-` followed by >=20 alnum
@@ -175,7 +325,7 @@ fn has_slack_token(s: &str) -> bool {
 fn has_api_secret_key(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
-    while let Some(pos) = find_from(b, b"sk-", i) {
+    while let Some(pos) = find_from(s, "sk-", i) {
         let pre_ok = pos == 0 || !b[pos - 1].is_ascii_alphabetic();
         let start = pos + 3;
         if pre_ok && run_len(b, start, is_alnum) >= 20 {
@@ -186,27 +336,50 @@ fn has_api_secret_key(s: &str) -> bool {
     false
 }
 
-/// `Authorization: Bearer <token>` header with a long token — the shape
-/// curl -v / HAR dumps / proxy logs echo back verbatim.
-fn has_bearer_token(s: &str) -> bool {
+/// Quotes, escapes and spacing between a key and its value, in a header, a
+/// JSON body or a shell assignment.
+fn skip_punct(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'"' | b'\'' | b'\\' | b':' | b'=') {
+        i += 1;
+    }
+    i
+}
+
+/// `Authorization: Bearer|Basic|token <credentials>`, as a header (any case of
+/// the initial, HTTP/2 traces print it lower) or a JSON field.
+fn has_auth_header(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
-    while let Some(pos) = find_from(b, b"Authorization:", i) {
-        let mut j = pos + "Authorization:".len();
-        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
-            j += 1;
+    while let Some(pos) = find_from(s, "uthorization", i) {
+        i = pos + "uthorization".len();
+        let j = skip_punct(b, i);
+        if j == i {
+            continue;
         }
-        if b[j..].starts_with(b"Bearer") {
-            let mut k = j + "Bearer".len();
-            while k < b.len() && b[k] == b' ' {
-                k += 1;
-            }
-            let charset = |c: u8| is_alnum(c) || matches!(c, b'.' | b'-' | b'_');
-            if run_len(b, k, charset) >= 20 {
-                return true;
+        for (scheme, min_len) in [("bearer ", 20), ("token ", 20), ("basic ", 12)] {
+            let end = j + scheme.len();
+            if end <= b.len() && b[j..end].eq_ignore_ascii_case(scheme.as_bytes()) {
+                let charset = |c: u8| is_alnum(c) || matches!(c, b'.' | b'-' | b'_' | b'+' | b'/' | b'=' | b'~');
+                if run_len(b, skip_punct(b, end), charset) >= min_len {
+                    return true;
+                }
             }
         }
-        i = pos + 1;
+    }
+    false
+}
+
+/// A bare JSON Web Token: two base64url segments that both open a JSON object.
+fn has_jwt(s: &str) -> bool {
+    let b = s.as_bytes();
+    let word = |c: u8| is_alnum(c) || c == b'-' || c == b'_';
+    let mut i = 0;
+    while let Some(pos) = find_from(s, "eyJ", i) {
+        let len = run_len(b, pos, word);
+        i = pos + len;
+        if len >= 12 && b[i..].starts_with(b".eyJ") && run_len(b, i + 1, word) >= 12 {
+            return true;
+        }
     }
     false
 }
@@ -221,18 +394,11 @@ fn has_aws_secret_line(s: &str) -> bool {
 
 fn has_assignment_after(s: &str, key: &str) -> bool {
     let b = s.as_bytes();
-    let kb = key.as_bytes();
     let mut i = 0;
-    while let Some(pos) = find_from(b, kb, i) {
-        let mut j = pos + kb.len();
-        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
-            j += 1;
-        }
-        if j < b.len() && b[j] == b'=' {
-            j += 1;
-            while j < b.len() && b[j] == b' ' {
-                j += 1;
-            }
+    while let Some(pos) = find_from(s, key, i) {
+        let from = pos + key.len();
+        let j = skip_punct(b, from);
+        if b[from..j].iter().any(|c| matches!(c, b'=' | b':')) {
             let charset = |c: u8| is_alnum(c) || matches!(c, b'/' | b'+' | b'=');
             if run_len(b, j, charset) >= 30 {
                 return true;
@@ -253,6 +419,7 @@ fn has_dotenv_bulk_secrets(s: &str) -> bool {
     let mut count = 0;
     for line in s.lines() {
         let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line);
         let Some(eq) = line.find('=') else { continue };
         let key = &line[..eq];
         let val = line[eq + 1..].trim();
@@ -275,6 +442,15 @@ fn has_dotenv_bulk_secrets(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every prefix is reachable through the one-pass filter.
+    #[test]
+    fn detects_every_token_prefix() {
+        for p in NEEDLES.iter().filter(|n| n.ends_with(['-', '_']) || n.starts_with("AIza")) {
+            let s = format!("x {p}{} y", "a1B2c3D4e5".repeat(4));
+            assert!(is_sensitive(&s).is_some(), "{p}");
+        }
+    }
 
     #[test]
     fn detects_private_key_block() {
@@ -376,10 +552,95 @@ mod tests {
     }
 
     #[test]
-    fn scan_cap_ignores_secrets_past_64kb() {
-        let padding = "x".repeat(SCAN_CAP_BYTES + 10);
-        let s = format!("{padding}\nAKIAABCDEFGHIJ1234K");
-        assert_eq!(is_sensitive(&s), None, "secret past the scan cap must not be found");
+    fn finds_a_secret_deep_in_a_large_output() {
+        // The key is one char short of a real one (15 after AKIA) in the old
+        // test, which therefore proved nothing about the cap.
+        let s = format!("{}\nAKIAIOSFODNN7EXAMPLE", "é log line\n".repeat(40_000));
+        assert_eq!(is_sensitive(&s), Some("aws-access-key"));
+    }
+
+    // Prefix and body are joined at run time so push-protection scanners do
+    // not flag these fixtures.
+    #[test]
+    fn detects_current_vendor_token_shapes() {
+        let body = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+        for prefix in [
+            "gho_", "ghs_", "ghu_", "ghr_", "sk-ant-api03-", "sk-proj-", "sk-or-v1-", "glpat-",
+            "npm_", "hf_", "AIza", "xoxa-", "xapp-", "sk_live_",
+        ] {
+            let s = format!("key {prefix}{body}");
+            assert!(is_sensitive(&s).is_some(), "{prefix}");
+        }
+        assert!(is_sensitive(&format!("< authorization: bearer {body}")).is_some());
+        assert_eq!(is_sensitive("class=\"sk-folding-cube-grid-wrapper-element\""), None);
+    }
+
+    #[test]
+    fn detects_passwords_in_urls_but_not_placeholders() {
+        assert_eq!(is_sensitive("origin https://u:a1B2c3D4e5@github.com/a/b"), Some("url-password"));
+        assert_eq!(is_sensitive("postgres://app:s3cr3tpass@db:5432/x"), Some("url-password"));
+        for ok in [
+            "http://localhost:3000/@scope/pkg",
+            "postgres://app:$DB_PASSWORD@db/x",
+            "https://user:<password>@host",
+            "git clone ssh://git@github.com:22/a/b",
+        ] {
+            assert_eq!(is_sensitive(ok), None, "{ok}");
+        }
+    }
+
+    #[test]
+    fn detects_quoted_and_json_forms() {
+        let secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        for s in [
+            format!("AWS_SECRET_ACCESS_KEY=\"{secret}\""),
+            format!("export AWS_SECRET_ACCESS_KEY='{secret}'"),
+            format!("{{\"aws_secret_access_key\": \"{secret}\"}}"),
+            "{\"Authorization\": \"Bearer abcdefghij0123456789\"}".to_string(),
+            "Authorization: Basic dXNlcjpwYXNzd29yZA==".to_string(),
+            "tok eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig".to_string(),
+        ] {
+            assert!(is_sensitive(&s).is_some(), "{s}");
+        }
+        assert_eq!(is_sensitive("authorization is required for this basic operation"), None);
+    }
+
+    #[test]
+    fn scan_time_is_linear_in_repeated_prefixes() {
+        for unit in ["AKIA", "eyJ", "sk-", "ghp_", "://", "uthorization:", "aws_secret_access_key="] {
+            let s = format!("0{}", unit.repeat(400_000 / unit.len()));
+            let t = std::time::Instant::now();
+            let _ = is_sensitive(&s);
+            assert!(t.elapsed().as_secs() < 10, "{unit}: {:?}", t.elapsed());
+        }
+    }
+
+    #[test]
+    fn redact_json_replaces_only_the_sensitive_strings() {
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2");
+        let json = format!(
+            "{{\"h\":18446744073709551615,\"git\":[\"a1 add \\\"{tok}\\\"\",\"b2 é fix the thing\"],\"n\":1}}"
+        );
+        assert_eq!(
+            redact_json(&json),
+            "{\"h\":18446744073709551615,\"git\":[\"(redacted: github-token)\",\"b2 é fix the thing\"],\"n\":1}"
+        );
+        let env = "{\"a\":\"A_TOKEN=x\\nB_SECRET=y\\nC_PASSWORD=z\",\"b\":\"keep this one\"}";
+        assert_eq!(redact_json(env), "{\"a\":\"(redacted: dotenv-bulk-secrets)\",\"b\":\"keep this one\"}");
+        let clean = "{\"cmd\":\"git status --short\"}";
+        assert!(matches!(redact_json(clean), std::borrow::Cow::Borrowed(_)));
+        for odd in ["", "\"", "{\"a\":\"unterminated string \\", "é\"é"] {
+            assert_eq!(redact_json(odd), odd);
+        }
+    }
+
+    #[test]
+    fn redact_command_keeps_the_program_only() {
+        assert_eq!(redact_command("git status"), "git status");
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2");
+        let r = redact_command(&format!("curl -H 'X: {tok}' https://e")).into_owned();
+        assert_eq!(r, "curl [redacted: github-token]");
+        assert_eq!(redact_command(&format!("GH_TOKEN={tok} gh pr list")), "gh [redacted: github-token]");
     }
 
     // ── Path denylist (E7 tier 2) ────────────────────────────────────────

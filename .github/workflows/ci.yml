@@ -1,11 +1,15 @@
 name: CI
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - run: cargo test
       # CI runs on macOS, so the #[cfg(windows)] blocks are otherwise only
       # compiled at release-tag time. Two of the bugs this project has shipped
@@ -15,8 +19,8 @@ jobs:
         run: |
           rustup target add x86_64-pc-windows-msvc
           cargo check --target x86_64-pc-windows-msvc --all-targets
-      - name: Run buddy (vendored pato-buddy) tests
-        run: node --test assets/buddy/test/*.test.js
+      - name: Run buddy (vendored pato-buddy) and npm installer tests
+        run: node --test assets/buddy/test/*.test.js npm/install.test.js
       - name: Build release binary
         run: cargo build --release
       - name: Install binary for benchmarks
@@ -35,6 +39,8 @@ jobs:
   wrap-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - run: cargo test --test test_wrap_process

@@ -145,8 +145,8 @@ impl HostAdapter for HermesAdapter {
 
         // Create data directories
         let data = self.data_dir();
-        std::fs::create_dir_all(data.join("sessions"))?;
-        std::fs::create_dir_all(data.join("memory"))?;
+        crate::session::create_private_dir(&data.join("sessions"))?;
+        crate::session::create_private_dir(&data.join("memory"))?;
 
         // Hermes discovers the plugin from ~/.hermes/plugins/ on next session
         // start, but directory plugins are opt-in — the user must enable it once:

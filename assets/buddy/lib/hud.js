@@ -132,6 +132,11 @@ function contextWindow(model, pinnedTokens, hostWindowSize) {
   return LONG_CONTEXT_RE.test(probe) ? 1_000_000 : 200_000;
 }
 
+/** Text that comes from a repo or the host, safe to draw: no terminal control characters. */
+function printable(text) {
+  return String(text || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+}
+
 /** Current branch without spawning git: reads .git/HEAD walking up the tree. */
 function gitBranch(cwd) {
   let dir = cwd;
@@ -205,9 +210,9 @@ function usageRows(usage, ansi, lang) {
  */
 function buildHudLines({ input, usage, ansi = true, lang = currentLang() }) {
   const cwd = (input.workspace && input.workspace.current_dir) || input.cwd || process.cwd();
-  const project = path.basename(cwd);
-  const branch = gitBranch(cwd);
-  const model = (input.model && input.model.display_name) || '';
+  const project = printable(path.basename(cwd));
+  const branch = printable(gitBranch(cwd));
+  const model = printable(input.model && input.model.display_name);
 
   const head = [
     project,

@@ -122,6 +122,9 @@ pub fn shell_pre(raw: &str, env: &HookEnv, cfg: &Config, host: Host) -> Option<S
         return None;
     }
     let command = match cmd.strip_prefix("--no-squeez") {
+        // These hosts only take a rewrite together with an approval, so a
+        // command the gate holds back keeps its prefix and simply fails.
+        Some(rest) if !cfg.should_wrap_bash(rest.trim_start()) => return None,
         Some(rest) => rest.trim_start().to_string(),
         // Security gate (#150): leave risky/bypassed/wrap-disabled commands
         // untouched so the host's own permission flow sees the original.
@@ -259,6 +262,17 @@ mod tests {
             r#"{"tool_name":"bash","tool_input":{"command":"rm -rf /"}}"#
         )
         .is_none());
+    }
+
+    #[test]
+    fn no_squeez_prefix_does_not_approve_risky_commands() {
+        for host in [Host::Codex, Host::Gemini] {
+            assert!(pre(
+                host,
+                r#"{"tool_name":"bash","tool_input":{"command":"--no-squeez rm -rf /"}}"#
+            )
+            .is_none());
+        }
     }
 
     #[test]
