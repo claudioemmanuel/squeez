@@ -7,7 +7,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - run: cargo test
@@ -19,8 +19,8 @@ jobs:
         run: |
           rustup target add x86_64-pc-windows-msvc
           cargo check --target x86_64-pc-windows-msvc --all-targets
-      - name: Run buddy (vendored pato-buddy) tests
-        run: node --test assets/buddy/test/*.test.js
+      - name: Run buddy (vendored pato-buddy) and npm installer tests
+        run: node --test assets/buddy/test/*.test.js npm/install.test.js
       - name: Build release binary
         run: cargo build --release
       - name: Install binary for benchmarks
@@ -40,7 +40,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - run: cargo test --test test_wrap_process

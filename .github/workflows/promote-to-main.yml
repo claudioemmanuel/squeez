@@ -2,9 +2,8 @@ name: Promote develop to main
 on:
   push:
     branches: [develop]
-permissions:
-  contents: write
-  pull-requests: write
+# Everything here uses PR_CREATION_TOKEN.
+permissions: {}
 jobs:
   create_pr:
     runs-on: ubuntu-latest
