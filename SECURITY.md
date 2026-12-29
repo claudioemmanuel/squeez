@@ -35,8 +35,12 @@ evaluates your native `deny`/`ask` rules and default prompt against the
 
 - **Risky commands.** Commands matching `bash_risk_patterns` (default: `rm -rf`,
   `git push --force`, `git reset --hard`, `npm/yarn/pnpm publish`, `dd if=`,
-  `mkfs`, `> /dev/sd`, …) run unwrapped. Extend the list to match the rules you
-  rely on:
+  `mkfs`, `> /dev/sd`, `curl | sh`, …) run unwrapped. The built-in `rm -rf`,
+  `git push --force`, `git reset --hard` and `curl | sh` entries match by
+  meaning, not only by text: `rm -r --force`, `git -C dir push -f` and
+  `wget -qO- … | bash` are caught too. This is a safety net, not a sandbox: an
+  obfuscated command can still get past it. Extend the list to match the rules
+  you rely on (setting it replaces the defaults, so repeat the ones you want):
   ```
   squeez config set bash_risk_patterns "rm -rf,git push --force,terraform apply,…"
   ```
@@ -45,6 +49,12 @@ evaluates your native `deny`/`ask` rules and default prompt against the
 - **Wrapping disabled.** Set `squeez config set wrap_bash false` to disable Bash
   wrapping entirely — no command is ever rewritten and your host's permission
   flow is fully intact (you lose Bash output compression in exchange).
+
+`squeez wrap` is the only rewrite that carries an approval. Dropping the
+`--no-squeez` prefix, adding Read/Grep/Glob limits and compressing a sub-agent
+prompt all leave the permission decision to the host. (On Codex and Gemini,
+where a rewrite needs an approval, `--no-squeez` in front of a risky or bypassed
+command is left as is, and that command fails instead of running.)
 
 The check is **fail-safe**: if it can't run, the command is left unwrapped.
 
@@ -60,10 +70,15 @@ still being evaluated.
 
 ## Sensitive-content guard (blobs & session state)
 
-`retrieve::store()` (the `squeez_retrieve` blob cache) and the error-snippet
-cache in `context.json` both persist tool output to disk. Before either write,
-`context::sensitive::is_sensitive()` scans for credential shapes (PEM private
-keys, AWS access/secret keys, GitHub/Slack/OpenAI-style tokens, `Authorization:
-Bearer` headers, bulk dotenv-style secrets) and refuses the write if any hit —
-so a `cat .env` or a leaked key is never stashed verbatim. This guard is
-default-on and not currently configurable.
+`retrieve::store()` (the `squeez_retrieve` blob cache), the error snippets in
+`context.json` and the command lines in the session log persist text to disk.
+Before each write, `context::sensitive::is_sensitive()` scans it for credential
+shapes: PEM private keys, AWS keys, GitHub/Slack/Anthropic/OpenAI/GitLab/npm/
+Stripe/Google/Hugging Face tokens, `Authorization: Bearer` headers, passwords in
+URLs, and bulk dotenv-style secrets. On a hit the output is not stashed, the
+error line is dropped, and the command is logged as its program name only. This
+guard is default-on and not currently configurable. It matches known shapes, so
+a secret with no recognizable shape (`mytool --password hunter2`) is not caught.
+
+The directories holding this data (`blobs/`, `sessions/`, `memory/`, `images/`)
+are created with mode `0700`, and existing ones are tightened, on Unix.
