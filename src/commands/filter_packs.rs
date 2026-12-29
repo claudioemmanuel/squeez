@@ -76,7 +76,11 @@ pub fn validate(defs: &[FilterDef]) -> Result<usize, String> {
 fn pack_name(source: &str) -> String {
     let base = source.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or(source);
     let base = base.trim_end_matches(".git").trim_end_matches(".ini");
-    base.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).collect()
+    let name: String =
+        base.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).collect();
+    // The name becomes a directory that `add` and `remove` delete: `..` would
+    // be the whole squeez data dir, `.` every installed pack.
+    name.trim_start_matches('.').to_string()
 }
 
 fn is_remote(source: &str) -> bool {
@@ -93,7 +97,7 @@ pub fn add_in(dir: &Path, source: &str) -> Result<String, String> {
     let _ = std::fs::remove_dir_all(&staging);
     let files: Vec<PathBuf> = if is_remote(source) {
         let ok = crate::spawn::helper("git")
-            .args(["clone", "--depth", "1", "--quiet", source])
+            .args(["clone", "--depth", "1", "--quiet", "--", source])
             .arg(&staging)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -102,7 +106,8 @@ pub fn add_in(dir: &Path, source: &str) -> Result<String, String> {
         if !ok {
             return Err(format!("git clone failed for {source}"));
         }
-        ini_files(&staging)
+        // A cloned symlink could point at any file on this machine.
+        ini_files(&staging).into_iter().filter(|p| !p.is_symlink()).collect()
     } else {
         let p = Path::new(source);
         if p.is_dir() {
@@ -227,6 +232,12 @@ mod tests {
         remove_in(&dir, "elixir-pack").unwrap();
         assert!(list_in(&dir).is_empty());
         assert!(remove_in(&dir, "../etc").is_err());
+        std::fs::write(root.join("config.ini"), "x").unwrap();
+        for escape in ["..", ".", "../..", "x/..", "...."] {
+            assert!(remove_in(&dir, escape).is_err(), "{escape}");
+        }
+        assert!(add_in(&dir, src.join("..").to_str().unwrap()).is_err());
+        assert!(root.join("config.ini").is_file() && dir.is_dir(), "nothing outside a pack is deleted");
     }
 
     #[test]
