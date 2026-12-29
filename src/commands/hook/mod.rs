@@ -211,8 +211,10 @@ pub(super) fn pre_bash(d: &mut JsonValue, env: &HookEnv, cfg: &Config) -> Option
         out
     };
     if let Some(rest) = cmd.strip_prefix("--no-squeez ") {
+        // The prefix opts out of compression, not out of the #150 gate: only
+        // strip it, and let the host decide on the command that will run.
         input.set("command", JsonValue::Str(rest.to_string()));
-        return Some(with_context(allow(input), advice.as_deref()));
+        return Some(with_context(rewrite_only(input), advice.as_deref()));
     }
     // Security gate (#150): only rewrite to `squeez wrap …` when squeez deems
     // it safe. Risky (rm -rf, git push --force, …), bypassed, or wrap-disabled
@@ -267,7 +269,9 @@ pub(super) fn pre_budget(d: &mut JsonValue, tool: &str, cfg: &Config) -> Option<
             changed = true;
         }
     }
-    changed.then(|| allow(input))
+    // No decision: an `allow` here skipped the host's prompt for reads
+    // outside the project.
+    changed.then(|| rewrite_only(input))
 }
 
 /// Agent/Task: enforce the concurrent-spawn ceiling, record the spawn at
@@ -302,7 +306,7 @@ fn pre_agent(d: &mut JsonValue, tool: &str, env: &HookEnv, cfg: &Config) -> Opti
         return None;
     }
     input.set("prompt", JsonValue::Str(compressed));
-    Some(allow(input))
+    Some(rewrite_only(input))
 }
 
 /// The ledger is one unix timestamp per in-flight spawn, pruned by TTL on
@@ -353,6 +357,22 @@ fn claim_spawn_slot(env: &HookEnv, max_inflight: i64) -> Option<String> {
     None
 }
 
+/// Rewrite the tool input without a `permissionDecision`, so the host's own
+/// rules and prompts apply to the rewritten call. A host that ignores a bare
+/// `updatedInput` runs the original call, which is the safe direction.
+pub(super) fn rewrite_only(updated_input: &JsonValue) -> String {
+    let out = JsonValue::Obj(vec![(
+        "hookSpecificOutput".into(),
+        JsonValue::Obj(vec![
+            ("hookEventName".into(), JsonValue::Str("PreToolUse".into())),
+            ("updatedInput".into(), updated_input.clone()),
+        ]),
+    )]);
+    json_util::to_compact(&out)
+}
+
+/// Rewrite the tool input AND approve it. Only for `squeez wrap …`, whose text
+/// no longer matches the user's rules for the original command.
 pub(super) fn allow(updated_input: &JsonValue) -> String {
     let out = JsonValue::Obj(vec![(
         "hookSpecificOutput".into(),
@@ -593,8 +613,12 @@ mod tests {
             pre(r#"{"tool_name":"Bash","tool_input":{"command":"--no-squeez git log"}}"#).unwrap();
         assert_eq!(
             out,
-            r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"command":"git log"}}}"#
+            r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"command":"git log"}}}"#
         );
+        // The opt-out prefix must never approve what the gate would hold back.
+        let out =
+            pre(r#"{"tool_name":"Bash","tool_input":{"command":"--no-squeez rm -rf /x"}}"#).unwrap();
+        assert!(!out.contains("permissionDecision"), "{out}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -616,6 +640,7 @@ mod tests {
             out.contains(r#""updatedInput":{"file_path":"/x","limit":300}"#),
             "{out}"
         );
+        assert!(!out.contains("permissionDecision"), "{out}");
         assert_eq!(
             pre_tool_use(
                 r#"{"tool_name":"Read","tool_input":{"file_path":"/x","limit":5}}"#,
