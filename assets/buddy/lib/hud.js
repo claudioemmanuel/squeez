@@ -137,7 +137,10 @@ function gitBranch(cwd) {
   let dir = cwd;
   for (let i = 0; i < 12 && dir; i++) {
     try {
-      const head = fs.readFileSync(path.join(dir, '.git', 'HEAD'), 'utf8').trim();
+      const head = fs.readFileSync(path.join(dir, '.git', 'HEAD'), 'utf8')
+        .trim()
+        // Drawn in the terminal, and HEAD belongs to whoever made the repo.
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
       const match = head.match(/^ref: refs\/heads\/(.+)$/);
       return match ? match[1] : head.slice(0, 7);
     } catch {
