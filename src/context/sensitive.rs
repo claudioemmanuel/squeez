@@ -119,6 +119,16 @@ pub fn redact_command(cmd: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The first `max` characters of `line`, or a placeholder when the line carries
+/// a credential. The whole line is checked: cut first, `https://user:secret@…`
+/// loses the `@` that makes it recognisable.
+pub fn clip(line: &str, max: usize) -> String {
+    match is_sensitive(line) {
+        None => line.trim().chars().take(max).collect(),
+        Some(class) => format!("(redacted: {class})"),
+    }
+}
+
 /// `json` as it may be written to disk: every string literal that carries a
 /// credential is replaced, everything else is byte-identical. Applied where
 /// state is written (session log, context file, summaries), so a field added

@@ -145,7 +145,7 @@ pub fn note_quota_errors(
     if count >= cfg.quota_error_threshold {
         let key = format!("quota:{:016x}", fp);
         if ctx.mark_nudged(&key) {
-            let snippet: String = line.trim().chars().take(80).collect();
+            let snippet = crate::context::sensitive::clip(line, 80);
             ctx.queue_warning(&format!(
                 "quota/plan-limit error seen ×{} via {}: \"{}\" — this error is not \
                  transient; stop retrying this tool and switch strategy",

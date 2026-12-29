@@ -82,6 +82,7 @@ impl HandlerStats {
             json_util::u64_array(&self.out_tokens),
             json_util::u64_array(&self.retrieves),
         );
+        let json = crate::context::sensitive::redact_json(&json);
         #[cfg(unix)]
         {
             use std::io::Write;
@@ -98,7 +99,7 @@ impl HandlerStats {
         }
         #[cfg(not(unix))]
         {
-            let _ = std::fs::write(&tmp, &json);
+            let _ = std::fs::write(&tmp, json.as_bytes());
         }
         let _ = std::fs::rename(&tmp, &path);
     }
