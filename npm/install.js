@@ -89,9 +89,11 @@ async function installBinary(name, dest) {
 }
 
 async function main() {
-  // Already installed and up-to-date — just register hooks
-  if (fs.existsSync(BINARY)) {
-    log('binary already present — skipping download.');
+  // Same version already installed — just register hooks. An older binary is
+  // replaced, or `npm update` would never deliver a fix.
+  const present = fs.existsSync(BINARY);
+  if (present && installedVersion() === require('./package.json').version) {
+    log('binary already up to date — skipping download.');
     registerHooks();
     return;
   }
@@ -116,7 +118,7 @@ async function main() {
   if (!binaryName) {
     warn(`unsupported platform ${process.platform}/${process.arch}.`);
     warn('Download manually from https://github.com/claudioemmanuel/squeez/releases');
-    process.exit(0);
+    process.exit(present ? 0 : 1);
   }
 
   fs.mkdirSync(path.join(INSTALL_DIR, 'bin'), { recursive: true });
@@ -130,10 +132,22 @@ async function main() {
   } catch (err) {
     warn(`download failed: ${err.message}`);
     warn('Install manually: curl -fsSL https://raw.githubusercontent.com/claudioemmanuel/squeez/main/install.sh | sh');
-    process.exit(0);
+    // npm hides postinstall output on success: without a failing exit code a
+    // refused binary would look like a completed install.
+    if (!present) process.exit(1);
+    warn('keeping the binary that was already installed.');
   }
 
   registerHooks();
+}
+
+/** `squeez X.Y.Z` → `X.Y.Z`; null when the binary does not run. */
+function installedVersion() {
+  try {
+    return execFileSync(BINARY, ['--version'], { encoding: 'utf8', timeout: 5000 }).trim().split(' ')[1] || null;
+  } catch (_) {
+    return null;
+  }
 }
 
 function registerHooks() {
@@ -151,7 +165,7 @@ function registerHooks() {
 if (require.main === module) {
   // Allow skipping (e.g. in CI that only needs the npm package metadata)
   if (process.env.SQUEEZ_SKIP_INSTALL === '1') process.exit(0);
-  main().catch(err => { warn(err.message); process.exit(0); });
+  main().catch(err => { warn(err.message); process.exit(1); });
 }
 
 module.exports = { expectedSha, verify };

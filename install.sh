@@ -61,8 +61,15 @@ if [ "$SETUP_ONLY" -eq 1 ]; then
     exit 1
   fi
   echo "Found squeez at: $EXISTING"
-  cp "$EXISTING" "$INSTALL_DIR/bin/$BIN_NAME"
-  chmod +x "$INSTALL_DIR/bin/$BIN_NAME" 2>/dev/null || true
+  # Copied beside the target and moved over it: a copy that fails half way must
+  # not leave a truncated binary where the hooks run it.
+  if [ ! "$EXISTING" -ef "$INSTALL_DIR/bin/$BIN_NAME" ]; then
+    STAGE=$(mktemp -d "$INSTALL_DIR/bin/.install.XXXXXX")
+    trap 'rm -rf "$STAGE"' EXIT
+    cp "$EXISTING" "$STAGE/$BIN_NAME"
+    chmod +x "$STAGE/$BIN_NAME" 2>/dev/null || true
+    mv -f "$STAGE/$BIN_NAME" "$INSTALL_DIR/bin/$BIN_NAME"
+  fi
 else
   echo "Downloading squeez binary for $OS/$ARCH..."
   # Staged in a private directory and moved into place only once verified, so an
