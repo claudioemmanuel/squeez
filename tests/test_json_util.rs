@@ -146,3 +146,12 @@ fn test_escape_then_extract_is_a_fixed_point() {
     }
     assert_eq!(v, r"C:\a\b");
 }
+
+#[test]
+fn deeply_nested_input_is_refused_not_a_stack_overflow() {
+    use squeez::json_util::parse_value;
+    assert!(parse_value(&"[".repeat(200_000)).is_none());
+    assert!(parse_value(&"{\"a\":".repeat(200_000)).is_none());
+    let ok = format!("{}1{}", "[".repeat(100), "]".repeat(100));
+    assert!(parse_value(&ok).is_some());
+}
