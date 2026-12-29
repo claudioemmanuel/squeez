@@ -7,6 +7,9 @@
 //! substitutions, and does not expand variables or aliases. A determined
 //! author can still hide a command from it (`x=rm; $x …`).
 
+use std::iter::Peekable;
+use std::str::Chars;
+
 /// One simple command found in a command line.
 #[derive(Debug, Default, Clone)]
 pub struct Cmd {
@@ -17,6 +20,24 @@ pub struct Cmd {
     pipeline: usize,
     /// Index of the command this one is substituted into (`$(…)`, `<(…)`).
     host: Option<usize>,
+    /// Heredoc body, and whether its delimiter was quoted (no expansion).
+    heredoc: Option<(String, bool)>,
+}
+
+impl Cmd {
+    /// The command as typed and, for `sudo -u x ssh h` or `/usr/bin/ssh h`, as
+    /// the program it ends up running.
+    pub fn invocations(&self) -> Vec<String> {
+        views(&self.words)
+            .into_iter()
+            .flat_map(|v| {
+                let args = &v[1..];
+                [v[0].as_str(), program(&v[0])].map(|p| {
+                    std::iter::once(p).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")
+                })
+            })
+            .collect()
+    }
 }
 
 /// Nesting of `sh -c '…'` / `eval '…'` strings that is followed.
@@ -24,8 +45,8 @@ const MAX_NESTING: usize = 4;
 
 const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "dash", "ksh", "ash"];
 const INTERPRETERS: [&str; 5] = ["python", "python3", "node", "perl", "ruby"];
-/// How far into a wrapper's arguments the wrapped program is looked for.
-const MAX_WRAPPER_ARGS: usize = 32;
+/// Places a wrapped program is looked for in one command.
+const MAX_VIEWS: usize = 32;
 /// Programs that run the program named in their arguments.
 const WRAPPERS: [&str; 15] = [
     "sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "timeout", "nice",
@@ -33,27 +54,18 @@ const WRAPPERS: [&str; 15] = [
 ];
 const KEYWORDS: [&str; 10] = ["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"];
 
-/// Every simple command in `line`, including those inside substitutions and
-/// `sh -c` strings.
+/// Every simple command in `line`, including those inside substitutions,
+/// `sh -c` strings and heredocs fed to a shell.
 pub fn commands(line: &str) -> Vec<Cmd> {
     let mut out = lex(line);
+    let mut todo: Vec<String> = out.iter_mut().flat_map(take_scripts).collect();
     for _ in 0..MAX_NESTING {
-        let known = out.len();
-        let nested: Vec<String> = out.iter().filter_map(nested_script).collect();
-        // Only strings not expanded yet: a script never contains itself, so
-        // the set shrinks with every round.
-        out.iter_mut().for_each(clear_script);
-        for script in nested {
-            let (base, pipelines) = (out.len(), out.iter().map(|c| c.pipeline + 1).max().unwrap_or(0));
-            out.extend(lex(&script).into_iter().map(|mut c| {
-                c.pipeline += pipelines;
-                c.host = c.host.map(|h| h + base);
-                c
-            }));
+        let mut next = Vec::new();
+        for mut found in todo.iter().map(|script| lex(script)) {
+            next.extend(found.iter_mut().flat_map(take_scripts));
+            out.append(&mut found);
         }
-        if out.len() == known {
-            break;
-        }
+        todo = next;
     }
     out.retain(|c| !c.words.is_empty());
     out
@@ -63,32 +75,36 @@ fn program(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-fn is_shell_script_arg(c: &Cmd) -> Option<usize> {
+/// Removes and returns the scripts `c` runs: `sh -c <string>`, `eval <words>`,
+/// a heredoc on a shell's stdin, and substitutions in an unquoted heredoc.
+fn take_scripts(c: &mut Cmd) -> Vec<String> {
+    let mut scripts = Vec::new();
+    if let Some((body, quoted)) = c.heredoc.take() {
+        if views(&c.words).into_iter().any(runs_stdin) {
+            scripts.push(body);
+        } else if !quoted && (body.contains("$(") || body.contains('`')) {
+            scripts.push(format!("echo \"{}\"", body.replace('"', " ")));
+        }
+    }
+    let mut start = None;
     for v in views(&c.words) {
         let offset = c.words.len() - v.len();
         let p = program(&v[0]);
         if p == "eval" && v.len() > 1 {
-            return Some(offset + 1);
-        }
-        if SHELLS.contains(&p) {
+            start = Some((offset + 1, false));
+        } else if SHELLS.contains(&p) {
             let flag = v.iter().position(|w| short_flag(w, &['c']));
-            return flag.filter(|i| i + 1 < v.len()).map(|i| offset + i + 1);
+            start = flag.filter(|i| i + 1 < v.len()).map(|i| (offset + i + 1, true));
+        }
+        if start.is_some() {
+            break;
         }
     }
-    None
-}
-
-/// The command string of `sh -c <string>` or `eval <words>`.
-fn nested_script(c: &Cmd) -> Option<String> {
-    let i = is_shell_script_arg(c)?;
-    let rest = &c.words[i..];
-    Some(if short_flag(&c.words[i - 1], &['c']) { rest[0].clone() } else { rest.join(" ") })
-}
-
-fn clear_script(c: &mut Cmd) {
-    if let Some(i) = is_shell_script_arg(c) {
-        c.words.truncate(i);
+    if let Some((i, one_word)) = start {
+        let mut rest = c.words.split_off(i);
+        scripts.push(if one_word { rest.swap_remove(0) } else { rest.join(" ") });
     }
+    scripts
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -102,9 +118,53 @@ struct Frame {
     cmd: usize,
     word: Option<String>,
     in_double: bool,
+    is_target: bool,
     closer: char,
     pipeline: usize,
     host: Option<usize>,
+}
+
+/// Consumes a heredoc body up to its delimiter line; `None` (and nothing
+/// consumed) when there is no such line.
+fn take_heredoc(it: &mut Peekable<Chars>, delimiter: &str, strip_tabs: bool) -> Option<String> {
+    let mut probe = it.clone();
+    let mut body = String::new();
+    while probe.peek().is_some() {
+        let line: String = probe.by_ref().take_while(|c| *c != '\n').collect();
+        let text = if strip_tabs { line.trim_start_matches('\t') } else { &line };
+        if text == delimiter {
+            *it = probe;
+            return Some(body);
+        }
+        body.push_str(text);
+        body.push('\n');
+    }
+    None
+}
+
+struct Heredoc {
+    cmd: usize,
+    delimiter: String,
+    quoted: bool,
+    strip_tabs: bool,
+}
+
+/// Reads the delimiter after `<<`.
+fn heredoc_start(it: &mut Peekable<Chars>, cmd: usize) -> Heredoc {
+    let strip_tabs = it.next_if_eq(&'-').is_some();
+    while it.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+    let mut h = Heredoc { cmd, delimiter: String::new(), quoted: false, strip_tabs };
+    while let Some(c) = it.next_if(|c| !c.is_whitespace() && !";|&<>()".contains(*c)) {
+        match c {
+            '\'' | '"' => {
+                h.quoted = true;
+                h.delimiter.extend(it.by_ref().take_while(|x| *x != c));
+            }
+            '\\' => h.quoted = true,
+            _ => h.delimiter.push(c),
+        }
+    }
+    h
 }
 
 fn lex(line: &str) -> Vec<Cmd> {
@@ -112,12 +172,17 @@ fn lex(line: &str) -> Vec<Cmd> {
     let (mut cmd, mut pipeline, mut pipelines, mut host) = (0usize, 0usize, 1usize, None);
     let mut word: Option<String> = None;
     let mut in_double = false;
+    // The word being read is a redirection's file, not an argument.
+    let mut is_target = false;
+    let mut heredocs: Vec<Heredoc> = Vec::new();
+    let mut unterminated = false;
     let mut stack: Vec<Frame> = Vec::new();
     let mut it = line.chars().peekable();
 
-    fn end_word(c: &mut Cmd, word: &mut Option<String>) {
+    fn end_word(c: &mut Cmd, word: &mut Option<String>, is_target: &mut bool) {
         if let Some(w) = word.take() {
-            let skipped = c.words.is_empty() && (is_assignment(&w) || KEYWORDS.contains(&w.as_str()));
+            let skipped = std::mem::take(is_target)
+                || c.words.is_empty() && (is_assignment(&w) || KEYWORDS.contains(&w.as_str()));
             if !skipped {
                 c.words.push(w);
             }
@@ -140,6 +205,7 @@ fn lex(line: &str) -> Vec<Cmd> {
                 cmd,
                 word: word.take(),
                 in_double,
+                is_target: std::mem::take(&mut is_target),
                 closer: if ch == '`' { '`' } else { ')' },
                 pipeline,
                 host,
@@ -161,9 +227,10 @@ fn lex(line: &str) -> Vec<Cmd> {
             continue;
         }
         if stack.last().is_some_and(|f| f.closer == ch) {
-            end_word(&mut out[cmd], &mut word);
+            end_word(&mut out[cmd], &mut word, &mut is_target);
             let f = stack.pop().expect("checked above");
             (cmd, in_double, pipeline, host) = (f.cmd, f.in_double, f.pipeline, f.host);
+            is_target = f.is_target;
             // Its value is unknown: keep the word, without the text.
             word = Some(f.word.unwrap_or_default());
             continue;
@@ -186,8 +253,22 @@ fn lex(line: &str) -> Vec<Cmd> {
                     it.next();
                 }
             }
+            '<' | '>' | '&' if ch != '&' || it.peek() == Some(&'>') => {
+                // `2>`: the number is a file descriptor, not an argument.
+                if word.as_ref().is_some_and(|w| w.bytes().all(|b| b.is_ascii_digit())) {
+                    word = None;
+                }
+                end_word(&mut out[cmd], &mut word, &mut is_target);
+                if ch == '<' && it.next_if_eq(&'<').is_some() && it.next_if_eq(&'<').is_none() {
+                    heredocs.push(heredoc_start(&mut it, cmd));
+                    continue;
+                }
+                while it.next_if(|c| matches!(c, '>' | '&' | '|')).is_some() {}
+                is_target = true;
+            }
             ';' | '&' | '|' | '\n' | ')' => {
-                end_word(&mut out[cmd], &mut word);
+                end_word(&mut out[cmd], &mut word, &mut is_target);
+                is_target = false;
                 // `|` and `|&` continue the pipeline; `||` does not.
                 let piped = ch == '|' && it.peek() != Some(&'|');
                 if ch == '|' && matches!(it.peek(), Some('|' | '&')) {
@@ -199,27 +280,65 @@ fn lex(line: &str) -> Vec<Cmd> {
                 }
                 cmd = out.len();
                 out.push(Cmd { pipeline, host, ..Cmd::default() });
+                if ch == '\n' {
+                    for h in heredocs.drain(..) {
+                        // Without its end the text is read as commands: that
+                        // can hold a harmless command, never hide one.
+                        if unterminated {
+                            break;
+                        }
+                        match take_heredoc(&mut it, &h.delimiter, h.strip_tabs) {
+                            Some(body) => out[h.cmd].heredoc = Some((body, h.quoted)),
+                            None => unterminated = true,
+                        }
+                    }
+                }
             }
-            c if c.is_whitespace() => end_word(&mut out[cmd], &mut word),
+            c if c.is_whitespace() => end_word(&mut out[cmd], &mut word, &mut is_target),
             c => word.get_or_insert_with(String::new).push(c),
         }
     }
-    end_word(&mut out[cmd], &mut word);
+    end_word(&mut out[cmd], &mut word, &mut is_target);
     // Unterminated substitutions: keep what their hosts had so far.
     while let Some(mut f) = stack.pop() {
-        end_word(&mut out[f.cmd], &mut f.word);
+        end_word(&mut out[f.cmd], &mut f.word, &mut f.is_target);
     }
     out
 }
 
-/// `words`, and for `sudo -u x rm …` every suffix too: where the wrapped
-/// program starts depends on each wrapper's options, so all are considered.
+/// `words`, and what it runs when it starts with a wrapper (`sudo -u x rm …`)
+/// or is a `find … -exec rm …`. Always suffixes of `words`.
 fn views(words: &[String]) -> Vec<&[String]> {
-    let mut out = vec![words];
-    if words.first().is_some_and(|w| WRAPPERS.contains(&program(w))) {
-        out.extend((1..words.len().min(MAX_WRAPPER_ARGS)).map(|i| &words[i..]));
+    let mut out: Vec<&[String]> = Vec::new();
+    if !words.is_empty() {
+        out.push(words);
     }
-    out.retain(|v| !v.is_empty());
+    let mut i = 0;
+    while i < out.len() && out.len() < MAX_VIEWS {
+        let v = out[i];
+        i += 1;
+        let p = program(&v[0]);
+        if p == "find" {
+            let execs = v.iter().enumerate().filter(|(_, w)| {
+                matches!(w.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")
+            });
+            out.extend(execs.map(|(n, _)| &v[n + 1..]).filter(|r| !r.is_empty()).take(MAX_VIEWS));
+        } else if WRAPPERS.contains(&p) {
+            // Past options, `A=1` and durations. A word after an option may be
+            // its value (`-u root`) or already the program: consider both.
+            let mut after_option = false;
+            for (n, w) in v.iter().enumerate().skip(1).take(MAX_VIEWS) {
+                let option = w.starts_with('-');
+                if !option && !is_assignment(w) && !w.starts_with(|c: char| c.is_ascii_digit()) {
+                    out.push(&v[n..]);
+                    if !after_option {
+                        break;
+                    }
+                }
+                after_option = option;
+            }
+        }
+    }
     out
 }
 
@@ -234,7 +353,9 @@ fn short_flag(word: &str, letters: &[char]) -> bool {
 
 pub fn forced_recursive_rm(cmds: &[Cmd]) -> bool {
     any_view(cmds, |w| {
-        program(&w[0]) == "rm"
+        // `find … -exec rm {} \; -printf …`: the rest belongs to find.
+        let w = &w[..w.iter().position(|a| a == ";").unwrap_or(w.len())];
+        w.first().is_some_and(|p| program(p) == "rm")
             && w.iter().any(|a| a == "--recursive" || short_flag(a, &['r', 'R']))
             && w.iter().any(|a| a == "--force" || short_flag(a, &['f']))
     })
@@ -304,26 +425,30 @@ pub fn runs_a_download(line: &str) -> bool {
 }
 
 fn download_within(line: &str, depth: usize) -> bool {
-    let cmds = lex(line);
+    let mut cmds = lex(line);
+    // Pipeline id → its last command that runs stdin.
+    let mut runners = std::collections::HashMap::new();
+    for (i, c) in cmds.iter().enumerate() {
+        if views(&c.words).into_iter().any(runs_stdin) {
+            runners.insert(c.pipeline, i);
+        }
+    }
+    let found = cmds.iter().enumerate().any(|(i, c)| {
+        views(&c.words).iter().any(|w| matches!(program(&w[0]), "curl" | "wget"))
+            && (runners.get(&c.pipeline).is_some_and(|r| *r > i)
+                || c.host.is_some_and(|h| {
+                    views(&cmds[h].words).iter().any(|w| {
+                        let p = program(&w[0]);
+                        SHELLS.contains(&p) || matches!(p, "eval" | "source" | ".")
+                    })
+                }))
+    });
     // Deeper than anyone writes by hand: hold it rather than guess.
-    let nested = cmds
-        .iter()
-        .filter_map(nested_script)
-        .any(|s| depth == 0 || download_within(&s, depth - 1));
-    nested
-        || cmds.iter().enumerate().any(|(i, c)| {
-            let fetches = views(&c.words).iter().any(|w| matches!(program(&w[0]), "curl" | "wget"));
-            fetches
-                && (cmds[i + 1..]
-                    .iter()
-                    .any(|n| n.pipeline == c.pipeline && views(&n.words).into_iter().any(runs_stdin))
-                    || c.host.is_some_and(|h| {
-                        views(&cmds[h].words).iter().any(|w| {
-                            let p = program(&w[0]);
-                            SHELLS.contains(&p) || matches!(p, "eval" | "source" | ".")
-                        })
-                    }))
-        })
+    found
+        || cmds
+            .iter_mut()
+            .flat_map(take_scripts)
+            .any(|s| depth == 0 || download_within(&s, depth - 1))
 }
 
 #[cfg(test)]
@@ -342,11 +467,29 @@ mod tests {
         assert_eq!(words("# don't\nls"), ["ls"]);
         assert_eq!(words("bash -c 'cd x && rm y'"), ["bash -c", "cd x", "rm y"]);
         assert_eq!(words("echo a#b `id`"), ["echo a#b ", "id"]);
+        assert_eq!(words("a 2>&1 b >f <g &>h 10 >> i|c"), ["a b 10", "c"]);
+        assert_eq!(words("sort > >(tee x) -u"), ["sort -u", "tee x"]);
+        assert_eq!(words("cat <<'E' | wc\nit's $(x)\nE\nls"), ["cat", "wc", "ls"]);
+        assert_eq!(words("cat <<-E\n\tit's $(x)\n\tE\nls"), ["cat", "ls", "echo it's \n", "x"]);
+        assert_eq!(words("bash <<E\nrm a\nE"), ["bash", "rm a"]);
+        assert_eq!(words("cat <<< word; ls"), ["cat", "ls"]);
+        assert_eq!(words("cat <<E\nrm a"), ["cat", "rm a"]);
+    }
+
+    #[test]
+    fn time_is_linear_in_command_length() {
+        for unit in ["curl x|", "eval a;", "curl;", "a<<x\n", "sudo -a b ", "find -exec ", "$(", "bash -c a;"] {
+            let s = unit.repeat(200_000 / unit.len());
+            let t = std::time::Instant::now();
+            commands(&s);
+            runs_a_download(&s);
+            assert!(t.elapsed().as_secs() < 5, "{unit}: {:?}", t.elapsed());
+        }
     }
 
     #[test]
     fn never_panics_or_hangs_on_malformed_input() {
-        for s in ["", "'", "\"", "$(", "`", "\"$(\"", ")", "))((", "a \\", "é'ü", "sh -c", "eval", "|&|", "<("] {
+        for s in ["", "'", "\"", "$(", "`", "\"$(\"", ")", "))((", "a \\", "é'ü", "sh -c", "eval", "|&|", "<(", "<<", "<<'", "a <<E\n", ">", "&>", "2>&"] {
             commands(s);
             runs_a_download(s);
         }
