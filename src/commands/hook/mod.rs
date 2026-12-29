@@ -97,13 +97,14 @@ pub fn run(args: &[String]) -> i32 {
         | "gemini-before-tool"
         | "record-result"
         | "subagent-stop"
-        | "session-context" => {}
+        | "session-context"
+        | "session-output" => {}
         // Before reading stdin, which would block a bare `squeez hook`.
         _ => {
             eprintln!(
                 "usage: squeez hook <pre-tool-use|post-tool-use|copilot-pre-tool-use|\
                  copilot-post-tool-use|codex-pre-tool-use|gemini-before-tool|record-result|\
-                 subagent-stop|session-context <Event>|settings-check|statusline>"
+                 subagent-stop|session-context <Event>|session-output [copilot]|settings-check|statusline>"
             );
             return 0;
         }
@@ -147,6 +148,9 @@ pub fn run(args: &[String]) -> i32 {
             args.get(1).map(String::as_str).unwrap_or("SessionStart"),
             &raw,
         ),
+        "session-output" => {
+            lifecycle::session_output(&raw, args.get(1).map(String::as_str) == Some("copilot"))
+        }
         _ => None,
     };
     if let Some(out) = out {

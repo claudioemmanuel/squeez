@@ -245,6 +245,7 @@ fn run_hook(script: &str, home: &PathBuf, stdin: &str) -> std::process::Output {
     let mut child = Command::new("bash")
         .arg(format!("hooks/{script}"))
         .env("HOME", home)
+        .env("SQUEEZ_UPDATE_API_OVERRIDE", "file:///nonexistent") // no network
         .env_remove("USERPROFILE")
         .env_remove("SQUEEZ_DIR")
         .env_remove("SQUEEZ_BIN")

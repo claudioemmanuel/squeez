@@ -13,4 +13,9 @@ export SQUEEZ_DIR="$HOME/.copilot/squeez"
 mkdir -p "$SQUEEZ_DIR/sessions" "$SQUEEZ_DIR/memory"
 chmod 700 "$SQUEEZ_DIR" "$SQUEEZ_DIR/sessions" "$SQUEEZ_DIR/memory" 2>/dev/null || true
 
-"$SQUEEZ" init --copilot
+if [ -t 1 ]; then
+    # Run from a shell RC or by hand: a person reads this, not the CLI.
+    "$SQUEEZ" init --copilot
+else
+    "$SQUEEZ" init --copilot | "$SQUEEZ" hook session-output copilot
+fi

@@ -5,6 +5,7 @@
 //! "Compression: ON". Doctor makes that state visible: hook drift vs the
 //! embedded sources, hook registration, config state, and tracking freshness.
 
+use crate::commands::update_check;
 use crate::config::Config;
 use crate::hosts::HostAdapter;
 use crate::hosts::settings_json::{self, Existing, HookRegistration};
@@ -442,6 +443,24 @@ fn check_host_contract(squeez_dir: &Path) -> CheckLine {
     }
 }
 
+/// Version check against the cached latest release. Doctor stays offline: the
+/// cache is refreshed by session starts and `squeez update --check`.
+fn check_version(squeez_dir: &Path, cfg: &Config, current: &str) -> CheckLine {
+    match update_check::cached_latest(&squeez_dir.join("sessions")) {
+        Some((latest, _)) if update_check::is_newer(&latest, current) => warn(format!(
+            "version: {current} installed, {latest} available — run `squeez update`"
+        )),
+        _ if !cfg.update_check => ok(format!("version: {current} (update_check = false)")),
+        Some((_, ts)) => ok(format!(
+            "version: {current} is up to date (checked {}h ago)",
+            session::unix_now().saturating_sub(ts) / 3600
+        )),
+        None => ok(format!(
+            "version: {current} (latest not known yet — `squeez update --check` asks now)"
+        )),
+    }
+}
+
 /// Full doctor report. Returns the printable lines and whether any check FAILed.
 pub fn run_with(squeez_dir: &Path, settings_path: &Path, cfg: &Config) -> (Vec<String>, bool) {
     run_with_hosts(squeez_dir, settings_path, cfg, Vec::new())
@@ -463,6 +482,7 @@ fn run_with_hosts(
     }
     checks.extend(host_checks);
     checks.extend([
+        check_version(squeez_dir, cfg, env!("CARGO_PKG_VERSION")),
         check_config(cfg),
         check_freshness(squeez_dir, cfg),
         check_host_contract(squeez_dir),

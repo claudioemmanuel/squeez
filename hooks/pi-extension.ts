@@ -32,13 +32,18 @@ function shellQuote(s: string): string {
 }
 
 export default function (pi: any) {
-  pi.on("session_start", async (_event: any, _ctx: any) => {
+  pi.on("session_start", async (_event: any, ctx: any) => {
     const sq = squeezBin();
-    spawnSync(sq, ["init", "--host=pi"], {
+    const result = spawnSync(sq, ["init", "--host=pi"], {
       env: { ...process.env, SQUEEZ_DIR },
+      encoding: "utf8",
       timeout: 5000,
       windowsHide: true,
     });
+    const notice = String(result.stdout ?? "")
+      .split("\n")
+      .find((line) => line.startsWith("[squeez] Update available:"));
+    if (notice && ctx?.hasUI) ctx.ui.notify(notice, "info");
   });
 
   pi.on("tool_call", async (event: any, _ctx: any) => {

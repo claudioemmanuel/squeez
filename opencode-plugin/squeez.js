@@ -172,12 +172,23 @@ function runSqueez(args, timeoutMs) {
   });
 }
 
-function runInit(sessionID) {
+function runInit(sessionID, client) {
   // best-effort and not awaited — don't break the session if squeez init fails
   const args = ["init", "--host=opencode"];
   // Ties the squeez session back to the OpenCode session that started it (#286).
   if (typeof sessionID === "string" && sessionID) args.push(`--session-id=${sessionID}`);
-  runSqueez(args, 5000).catch(() => {});
+  runSqueez(args, 5000)
+    .then((banner) => showUpdateNotice(banner, client))
+    .catch(() => {});
+}
+
+// `squeez init` announces a new squeez version in its banner, at most once a
+// day. OpenCode does not show that output, so it becomes a toast. 1.x only: the
+// 2.x plugin context has no toast this plugin can rely on.
+function showUpdateNotice(banner, client) {
+  const message = banner.split("\n").find((line) => line.startsWith("[squeez] Update available:"));
+  if (!message || !client || !client.tui) return undefined;
+  return client.tui.showToast({ body: { message, variant: "info" } });
 }
 
 // The budget comes from squeez's config, which rarely changes: ask once per
@@ -350,7 +361,8 @@ export default {
   },
 
   // OpenCode 1.x entry point.
-  server: async (_input, _options) => {
+  server: async (input, _options) => {
+    const client = input && input.client;
     // Returning `{}` (not `undefined`) keeps the plugin loader happy when
     // squeez isn't on the machine. Hooks are simply absent so OpenCode runs
     // as if the plugin were not installed.
@@ -366,7 +378,7 @@ export default {
 
       event: async ({ event }) => {
         if (event && event.type === "session.created") {
-          runInit();
+          runInit(undefined, client);
         }
       },
 

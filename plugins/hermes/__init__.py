@@ -68,6 +68,7 @@ def register(ctx):
     if not _squeez_bin():
         _warn("squeez binary not found; output is left as is until it is installed")
     ctx.register_hook("on_session_start", _on_session_start)
+    ctx.register_hook("pre_llm_call", _pre_llm_call)
     ctx.register_hook("pre_tool_call", _pre_tool_call)
     ctx.register_hook("transform_terminal_output", _transform_terminal_output)
 
@@ -81,11 +82,28 @@ def _on_session_start(session_id=None, **_kwargs):
         cmd = [exe, "init", "--host=hermes", f"--cwd={os.getcwd()}"]
         if isinstance(session_id, str) and session_id:
             cmd.append(f"--session-id={session_id}")
-        subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL,
-                       timeout=_TIMEOUT_S, env=_squeez_env())
+        proc = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=_TIMEOUT_S, env=_squeez_env())
+        banner = proc.stdout.decode("utf-8", "replace")
+        _update_notice.extend(line for line in banner.splitlines()
+                              if line.startswith("[squeez] Update available:"))
     except Exception as exc:  # fail open: compression works without a session
         _warn(str(exc))
     return None
+
+
+# `squeez init` announces a new version at most once a day. Hermes ignores what
+# on_session_start returns, so the line waits here for the first pre_llm_call.
+_update_notice: list[str] = []
+
+
+def _pre_llm_call(**_kwargs):
+    """Pass a pending update notice to the model, once."""
+    if not _update_notice:
+        return None
+    notice = _update_notice.pop()
+    _update_notice.clear()
+    return {"context": f"{notice}\nTell the user about this squeez update once."}
 
 
 def _pre_tool_call(tool_name=None, args=None, **_kwargs):

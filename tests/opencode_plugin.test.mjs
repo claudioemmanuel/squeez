@@ -346,3 +346,22 @@ test("2.x children are handed this host's state directory", NEEDS_SH, async () =
     `track-result read|${dir}`,
   ]);
 });
+
+test("1.x: an update notice in the init banner becomes a toast", NEEDS_SH, async () => {
+  for (const [banner, expected] of [
+    ["[squeez] Update available: 1.0.0 → 2.0.0. Run: squeez update", 1],
+    ["─── squeez active", 0],
+  ]) {
+    const { home } = recordingHome();
+    writeFileSync(join(home, ".claude", "squeez", "bin", "squeez"), `#!/bin/sh\necho top\necho '${banner}'\n`);
+    const toasts = [];
+    const client = { tui: { showToast: async (toast) => toasts.push(toast) } };
+    const hooks = await (await loadPlugin({ platform: "linux", home })).server({ client }, {});
+    await hooks.event({ event: { type: "session.created" } });
+    for (let waited = 0; waited < (expected ? 5000 : 500) && !toasts.length; waited += 25) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(toasts.length, expected);
+    if (expected) assert.deepEqual(toasts[0], { body: { message: banner, variant: "info" } });
+  }
+});

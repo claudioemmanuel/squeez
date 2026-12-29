@@ -54,6 +54,9 @@ if [ -z "$BODY" ]; then
   BODY="Release ${VERSION}.\n\n"
 fi
 
+# Versions up to 1.51.1 never show their update notice, so say it here.
+BODY="${BODY}**Update**: run \`squeez update\`. Versions 1.51.1 and older do not tell you about new releases.\n\n"
+
 # Compare / tag link.
 if [ -n "$PREV_TAG" ]; then
   BODY="${BODY}**Full changelog**: https://github.com/claudioemmanuel/squeez/compare/${PREV_TAG}...${NEW_TAG}\n"

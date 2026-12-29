@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{isolated, HookEnv};
-use crate::commands::{compress_output, track, track_result};
+use crate::commands::{compress_output, track, track_result, update_check};
 use crate::config::Config;
 use crate::json_util::{self, JsonValue};
 
@@ -80,18 +80,42 @@ fn as_tool_result(raw: &str) -> Option<String> {
 }
 
 /// Codex CLI SessionStart: wrap `squeez init`'s banner in the documented
-/// `additionalContext` shape. Nothing to say, nothing printed.
+/// `additionalContext` shape. Nothing to say, nothing printed. An update notice
+/// in the banner is repeated as `systemMessage`, which the user sees.
 pub fn session_context(event: &str, context: &str) -> Option<String> {
     if context.is_empty() {
         return None;
     }
-    Some(json_util::to_compact(&JsonValue::Obj(vec![(
+    let mut out = vec![(
         "hookSpecificOutput".into(),
         JsonValue::Obj(vec![
             ("hookEventName".into(), JsonValue::Str(event.into())),
             ("additionalContext".into(), JsonValue::Str(context.into())),
         ]),
-    )])))
+    )];
+    if let Some(notice) = update_check::notice_in(context) {
+        out.push(("systemMessage".into(), JsonValue::Str(notice.into())));
+    }
+    Some(json_util::to_compact(&JsonValue::Obj(out)))
+}
+
+/// What a SessionStart hook prints for the banner on its stdin: the banner
+/// itself on an ordinary start, JSON when it carries an update notice, since
+/// plain stdout reaches the model but not the user.
+///
+/// Copilot CLI reads only a top-level `additionalContext`, which the user does
+/// not see either, so there the model is asked to pass the notice on.
+pub fn session_output(banner: &str, copilot: bool) -> Option<String> {
+    let banner = banner.trim_end_matches('\n');
+    match update_check::notice_in(banner) {
+        None if banner.is_empty() => None,
+        None => Some(banner.to_string()),
+        Some(_) if copilot => Some(json_util::to_compact(&JsonValue::Obj(vec![(
+            "additionalContext".into(),
+            JsonValue::Str(format!("{banner}\nTell the user about this squeez update once.")),
+        )]))),
+        Some(_) => session_context("SessionStart", banner),
+    }
 }
 
 const HOOK_EVENTS: [&str; 5] = [
@@ -258,5 +282,21 @@ mod tests {
         let h = v.get("hookSpecificOutput").unwrap();
         assert_eq!(h.get_str("hookEventName"), "SessionStart");
         assert_eq!(h.get_str("additionalContext"), "hi\n\"x\"");
+        assert!(v.get("systemMessage").is_none());
+    }
+
+    #[test]
+    fn session_output_is_json_only_when_there_is_an_update_to_show() {
+        assert!(session_output("\n", false).is_none());
+        assert_eq!(session_output("banner\n", false).as_deref(), Some("banner"));
+        let notice = "[squeez] Update available: 1.0.0 → 2.0.0. Run: squeez update";
+        let banner = format!("top\n{notice}\nend");
+        let v = json_util::parse_value(&session_output(&banner, false).unwrap()).unwrap();
+        assert_eq!(v.get_str("systemMessage"), notice);
+        assert_eq!(v.get("hookSpecificOutput").unwrap().get_str("additionalContext"), banner);
+        // Copilot reads one top-level field and nothing else.
+        let v = json_util::parse_value(&session_output(&banner, true).unwrap()).unwrap();
+        assert!(v.get_str("additionalContext").contains(notice));
+        assert!(v.get("systemMessage").is_none());
     }
 }
