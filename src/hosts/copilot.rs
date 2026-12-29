@@ -132,8 +132,8 @@ impl HostAdapter for CopilotCliAdapter {
         let data = self.data_dir();
         let hooks = data.join("hooks");
         std::fs::create_dir_all(&hooks)?;
-        std::fs::create_dir_all(data.join("sessions"))?;
-        std::fs::create_dir_all(data.join("memory"))?;
+        crate::session::create_private_dir(&data.join("sessions"))?;
+        crate::session::create_private_dir(&data.join("memory"))?;
 
         write_hook(&hooks, "copilot-pretooluse.sh", PRETOOLUSE_SCRIPT)?;
         write_hook(&hooks, "copilot-session-start.sh", SESSION_START_SCRIPT)?;

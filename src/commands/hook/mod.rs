@@ -315,7 +315,7 @@ fn pre_agent(d: &mut JsonValue, tool: &str, env: &HookEnv, cfg: &Config) -> Opti
 /// Any I/O error fails open.
 fn claim_spawn_slot(env: &HookEnv, max_inflight: i64) -> Option<String> {
     if let Some(dir) = env.ledger.parent() {
-        std::fs::create_dir_all(dir).ok()?;
+        crate::session::create_private_dir(dir).ok()?;
     }
     let mut stamps: Vec<i64> = std::fs::read_to_string(&env.ledger)
         .unwrap_or_default()

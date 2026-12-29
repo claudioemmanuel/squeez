@@ -48,8 +48,11 @@ pub fn is_sensitive(text: &str) -> Option<&'static str> {
     if has_vendor_token(scan) {
         return Some("vendor-token");
     }
-    if has_bearer_token(scan) {
+    if has_auth_header(scan) {
         return Some("bearer-token");
+    }
+    if has_jwt(scan) {
+        return Some("jwt");
     }
     if has_url_password(scan) {
         return Some("url-password");
@@ -75,6 +78,57 @@ pub fn redact_command(cmd: &str) -> std::borrow::Cow<'_, str> {
             format!("{program} [redacted: {class}]").into()
         }
     }
+}
+
+/// `json` as it may be written to disk: every string literal that carries a
+/// credential is replaced, everything else is byte-identical. Applied where
+/// state is written (session log, context file, summaries), so a field added
+/// later is covered without having to remember this guard.
+///
+/// Works on the text, not on parsed values: context files hold 64-bit hashes
+/// that a round trip through `f64` would corrupt.
+pub fn redact_json(json: &str) -> std::borrow::Cow<'_, str> {
+    let b = json.as_bytes();
+    // (start, end) of each literal's contents. Digits-only ones (hashes,
+    // shingle sketches) are the bulk of a context file and cannot match.
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while let Some(open) = b[i..].iter().position(|c| *c == b'"').map(|p| p + i + 1) {
+        let mut end = open;
+        let mut alpha = false;
+        while end < b.len() && b[end] != b'"' {
+            alpha |= b[end].is_ascii_alphabetic();
+            end += if b[end] == b'\\' { 2 } else { 1 };
+        }
+        let end = end.min(b.len());
+        if alpha && end - open >= 12 {
+            spans.push((open, end));
+        }
+        i = end + 1;
+        if i >= b.len() {
+            break;
+        }
+    }
+    // One scan over all of them; literals are looked at one by one on a hit.
+    let decoded = |&(a, z): &(usize, usize)| {
+        json.get(a..z).map(crate::json_util::unescape_str).unwrap_or_default()
+    };
+    let all: String = spans.iter().map(|s| decoded(s) + "\n").collect();
+    if is_sensitive(&all).is_none() {
+        return json.into();
+    }
+    let mut out = String::with_capacity(json.len());
+    let mut from = 0;
+    for span in &spans {
+        if let Some(class) = is_sensitive(&decoded(span)) {
+            out.push_str(&json[from..span.0]);
+            // No brackets: the flat array reader stops at the first `]`.
+            out.push_str(&format!("(redacted: {class})"));
+            from = span.1;
+        }
+    }
+    out.push_str(&json[from..]);
+    out.into()
 }
 
 /// Tier 2 (E7): command/path substrings worth a heads-up even when the
@@ -161,13 +215,13 @@ fn has_aws_key_id(s: &str, prefix: &str) -> bool {
     let mut i = 0;
     while let Some(pos) = find_from(s, prefix, i) {
         let start = pos + 4;
-        let pre_ok = pos == 0 || !is_upper_alnum(b[pos - 1]);
+        // Continue after the whole run: rescanning it at every `AKIA` inside is
+        // quadratic. The run ends at a non-member, so its end needs no check.
         let len = run_len(b, start, is_upper_alnum);
-        let post_ok = start + len >= b.len() || !is_upper_alnum(b[start + len]);
-        if pre_ok && post_ok && len >= 16 {
+        if len >= 16 && (pos == 0 || !is_upper_alnum(b[pos - 1])) {
             return true;
         }
-        i = pos + 1;
+        i = start + len;
     }
     false
 }
@@ -239,32 +293,50 @@ fn has_api_secret_key(s: &str) -> bool {
     false
 }
 
-/// `Authorization: Bearer <token>` header with a long token — the shape
-/// curl -v / HAR dumps / proxy logs echo back verbatim.
-fn has_bearer_token(s: &str) -> bool {
-    // HTTP/2 traces (`curl -v`) print header names in lower case.
-    ["Authorization:", "authorization:"].iter().any(|h| has_bearer_after(s, h))
+/// Quotes, escapes and spacing between a key and its value, in a header, a
+/// JSON body or a shell assignment.
+fn skip_punct(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'"' | b'\'' | b'\\' | b':' | b'=') {
+        i += 1;
+    }
+    i
 }
 
-fn has_bearer_after(s: &str, header: &str) -> bool {
+/// `Authorization: Bearer|Basic|token <credentials>`, as a header (any case of
+/// the initial, HTTP/2 traces print it lower) or a JSON field.
+fn has_auth_header(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
-    while let Some(pos) = find_from(s, header, i) {
-        let mut j = pos + header.len();
-        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
-            j += 1;
+    while let Some(pos) = find_from(s, "uthorization", i) {
+        i = pos + "uthorization".len();
+        let j = skip_punct(b, i);
+        if j == i {
+            continue;
         }
-        if b[j..].len() >= 6 && b[j..j + 6].eq_ignore_ascii_case(b"bearer") {
-            let mut k = j + "Bearer".len();
-            while k < b.len() && b[k] == b' ' {
-                k += 1;
-            }
-            let charset = |c: u8| is_alnum(c) || matches!(c, b'.' | b'-' | b'_');
-            if run_len(b, k, charset) >= 20 {
-                return true;
+        for (scheme, min_len) in [("bearer ", 20), ("token ", 20), ("basic ", 12)] {
+            let end = j + scheme.len();
+            if end <= b.len() && b[j..end].eq_ignore_ascii_case(scheme.as_bytes()) {
+                let charset = |c: u8| is_alnum(c) || matches!(c, b'.' | b'-' | b'_' | b'+' | b'/' | b'=' | b'~');
+                if run_len(b, skip_punct(b, end), charset) >= min_len {
+                    return true;
+                }
             }
         }
-        i = pos + 1;
+    }
+    false
+}
+
+/// A bare JSON Web Token: two base64url segments that both open a JSON object.
+fn has_jwt(s: &str) -> bool {
+    let b = s.as_bytes();
+    let word = |c: u8| is_alnum(c) || c == b'-' || c == b'_';
+    let mut i = 0;
+    while let Some(pos) = find_from(s, "eyJ", i) {
+        let len = run_len(b, pos, word);
+        i = pos + len;
+        if len >= 12 && b[i..].starts_with(b".eyJ") && run_len(b, i + 1, word) >= 12 {
+            return true;
+        }
     }
     false
 }
@@ -281,15 +353,9 @@ fn has_assignment_after(s: &str, key: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
     while let Some(pos) = find_from(s, key, i) {
-        let mut j = pos + key.len();
-        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
-            j += 1;
-        }
-        if j < b.len() && b[j] == b'=' {
-            j += 1;
-            while j < b.len() && b[j] == b' ' {
-                j += 1;
-            }
+        let from = pos + key.len();
+        let j = skip_punct(b, from);
+        if b[from..j].iter().any(|c| matches!(c, b'=' | b':')) {
             let charset = |c: u8| is_alnum(c) || matches!(c, b'/' | b'+' | b'=');
             if run_len(b, j, charset) >= 30 {
                 return true;
@@ -468,6 +534,49 @@ mod tests {
             "git clone ssh://git@github.com:22/a/b",
         ] {
             assert_eq!(is_sensitive(ok), None, "{ok}");
+        }
+    }
+
+    #[test]
+    fn detects_quoted_and_json_forms() {
+        let secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        for s in [
+            format!("AWS_SECRET_ACCESS_KEY=\"{secret}\""),
+            format!("export AWS_SECRET_ACCESS_KEY='{secret}'"),
+            format!("{{\"aws_secret_access_key\": \"{secret}\"}}"),
+            "{\"Authorization\": \"Bearer abcdefghij0123456789\"}".to_string(),
+            "Authorization: Basic dXNlcjpwYXNzd29yZA==".to_string(),
+            "tok eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig".to_string(),
+        ] {
+            assert!(is_sensitive(&s).is_some(), "{s}");
+        }
+        assert_eq!(is_sensitive("authorization is required for this basic operation"), None);
+    }
+
+    #[test]
+    fn scan_time_is_linear_in_repeated_prefixes() {
+        for unit in ["AKIA", "eyJ", "sk-", "ghp_", "://", "uthorization:", "aws_secret_access_key="] {
+            let s = format!("0{}", unit.repeat(400_000 / unit.len()));
+            let t = std::time::Instant::now();
+            let _ = is_sensitive(&s);
+            assert!(t.elapsed().as_secs() < 10, "{unit}: {:?}", t.elapsed());
+        }
+    }
+
+    #[test]
+    fn redact_json_replaces_only_the_sensitive_strings() {
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2");
+        let json = format!(
+            "{{\"h\":18446744073709551615,\"git\":[\"a1 add \\\"{tok}\\\"\",\"b2 é fix the thing\"],\"n\":1}}"
+        );
+        assert_eq!(
+            redact_json(&json),
+            "{\"h\":18446744073709551615,\"git\":[\"(redacted: github-token)\",\"b2 é fix the thing\"],\"n\":1}"
+        );
+        let clean = "{\"cmd\":\"git status --short\"}";
+        assert!(matches!(redact_json(clean), std::borrow::Cow::Borrowed(_)));
+        for odd in ["", "\"", "{\"a\":\"unterminated string \\", "é\"é"] {
+            assert_eq!(redact_json(odd), odd);
         }
     }
 

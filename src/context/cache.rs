@@ -403,7 +403,8 @@ impl CtxLock {
             None => sessions_dir.join("context.lock"),
         };
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = crate::session::create_private_dir(sessions_dir);
+            let _ = crate::session::create_private_dir(parent);
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(LOCK_WAIT_MS);
         loop {
@@ -707,13 +708,15 @@ impl SessionContext {
     pub fn save_keyed(&self, sessions_dir: &Path, key: Option<&str>) {
         let path = context_path_for(sessions_dir, key);
         let dir = path.parent().unwrap_or(sessions_dir).to_path_buf();
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = crate::session::create_private_dir(sessions_dir);
+        let _ = crate::session::create_private_dir(&dir);
         // Per-process temp name. A shared `context.json.tmp` is its own race:
         // two writers truncate the same file and the second rename publishes a
         // half-written mix of both.
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("context.json");
         let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
         let json = self.to_json();
+        let json = crate::context::sensitive::redact_json(&json);
         #[cfg(unix)]
         {
             use std::io::Write;
@@ -730,7 +733,7 @@ impl SessionContext {
         }
         #[cfg(not(unix))]
         {
-            let _ = std::fs::write(&tmp, &json);
+            let _ = std::fs::write(&tmp, json.as_bytes());
         }
         if std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);

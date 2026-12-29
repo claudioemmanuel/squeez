@@ -254,6 +254,7 @@ pub fn append_event(sessions_dir: &Path, session_file: &str, event_json: &str) {
     if session_file.is_empty() || session_file.contains('/') || session_file.contains("..") {
         return;
     }
+    let event_json = crate::context::sensitive::redact_json(event_json);
     let path = sessions_dir.join(session_file);
     if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_SESSION_LOG_BYTES {
         return;

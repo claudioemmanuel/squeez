@@ -71,7 +71,7 @@ impl HandlerStats {
     }
 
     pub fn save(&self, sessions_dir: &Path) {
-        let _ = std::fs::create_dir_all(sessions_dir);
+        let _ = crate::session::create_private_dir(sessions_dir);
         let path = sessions_dir.join("handler_stats.json");
         let tmp = path.with_extension("json.tmp");
         let json = format!(

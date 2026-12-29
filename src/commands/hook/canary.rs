@@ -73,6 +73,7 @@ pub fn record(sessions_dir: &Path, event: &str, problem: &str, now: i64) {
 }
 
 fn append_log(sessions_dir: &Path, line: &str) {
+    let _ = crate::session::create_private_dir(sessions_dir);
     let path = sessions_dir.join(LOG_FILE);
     if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > LOG_MAX_BYTES {
         if let Ok(s) = std::fs::read_to_string(&path) {
