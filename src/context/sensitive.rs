@@ -29,7 +29,49 @@ pub fn is_sensitive(text: &str) -> Option<&'static str> {
         end -= 1;
     }
     let scan = &text[..end];
+    credential_shape(scan).or_else(|| has_dotenv_bulk_secrets(scan).then_some("dotenv-bulk-secrets"))
+}
 
+/// The literal each single-match class below starts from. Listing it here lets one pass rule
+/// out the usual clean text instead of one search per literal.
+const NEEDLES: [&str; 27] = [
+    "-----BEGIN", "AKIA", "ASIA", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-",
+    "xoxp-", "xoxa-", "xoxr-", "xoxs-", "xapp-", "sk-", "glpat-", "sk_live_", "rk_live_", "npm_",
+    "hf_", "AIza", "uthorization", "eyJ", "://", "aws_secret_access_key", "AWS_SECRET_ACCESS_KEY",
+];
+
+/// Bit `second` of entry `first`: some needle starts with those two bytes.
+static NEEDLE_STARTS: [u128; 128] = {
+    let mut table = [0u128; 128];
+    let mut i = 0;
+    while i < NEEDLES.len() {
+        let n = NEEDLES[i].as_bytes();
+        table[n[0] as usize] |= 1 << n[1];
+        i += 1;
+    }
+    table
+};
+
+fn has_any_needle(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.windows(2).enumerate().any(|(i, w)| {
+        w[0] < 128
+            && w[1] < 128
+            && NEEDLE_STARTS[w[0] as usize] >> w[1] & 1 == 1
+            && NEEDLES.iter().any(|n| b[i..].starts_with(n.as_bytes()))
+    })
+}
+
+/// The classes a single match decides, wherever it stands in `scan`.
+fn credential_shape(scan: &str) -> Option<&'static str> {
+    if has_any_needle(scan) {
+        return credential_class(scan);
+    }
+    debug_assert_eq!(credential_class(scan), None, "class without an entry in NEEDLES");
+    None
+}
+
+fn credential_class(scan: &str) -> Option<&'static str> {
     if has_private_key_block(scan) {
         return Some("private-key-block");
     }
@@ -60,9 +102,6 @@ pub fn is_sensitive(text: &str) -> Option<&'static str> {
     if has_aws_secret_line(scan) {
         return Some("aws-secret-line");
     }
-    if has_dotenv_bulk_secrets(scan) {
-        return Some("dotenv-bulk-secrets");
-    }
     None
 }
 
@@ -89,43 +128,37 @@ pub fn redact_command(cmd: &str) -> std::borrow::Cow<'_, str> {
 /// that a round trip through `f64` would corrupt.
 pub fn redact_json(json: &str) -> std::borrow::Cow<'_, str> {
     let b = json.as_bytes();
-    // (start, end) of each literal's contents. Digits-only ones (hashes,
-    // shingle sketches) are the bulk of a context file and cannot match.
-    let mut spans = Vec::new();
+    let mut out = String::new();
+    let mut from = 0;
     let mut i = 0;
     while let Some(open) = b[i..].iter().position(|c| *c == b'"').map(|p| p + i + 1) {
         let mut end = open;
-        let mut alpha = false;
+        let (mut alpha, mut escaped) = (false, false);
         while end < b.len() && b[end] != b'"' {
             alpha |= b[end].is_ascii_alphabetic();
+            escaped |= b[end] == b'\\';
             end += if b[end] == b'\\' { 2 } else { 1 };
         }
         let end = end.min(b.len());
+        // Digits-only literals (hashes, shingle sketches) cannot match.
         if alpha && end - open >= 12 {
-            spans.push((open, end));
+            let raw = json.get(open..end).unwrap_or_default();
+            let class = if escaped {
+                is_sensitive(&crate::json_util::unescape_str(raw))
+            } else {
+                is_sensitive(raw)
+            };
+            if let Some(class) = class {
+                out.push_str(&json[from..open]);
+                // No brackets: the flat array reader stops at the first `]`.
+                out.push_str(&format!("(redacted: {class})"));
+                from = end;
+            }
         }
-        i = end + 1;
-        if i >= b.len() {
-            break;
-        }
+        i = (end + 1).min(b.len());
     }
-    // One scan over all of them; literals are looked at one by one on a hit.
-    let decoded = |&(a, z): &(usize, usize)| {
-        json.get(a..z).map(crate::json_util::unescape_str).unwrap_or_default()
-    };
-    let all: String = spans.iter().map(|s| decoded(s) + "\n").collect();
-    if is_sensitive(&all).is_none() {
+    if from == 0 {
         return json.into();
-    }
-    let mut out = String::with_capacity(json.len());
-    let mut from = 0;
-    for span in &spans {
-        if let Some(class) = is_sensitive(&decoded(span)) {
-            out.push_str(&json[from..span.0]);
-            // No brackets: the flat array reader stops at the first `]`.
-            out.push_str(&format!("(redacted: {class})"));
-            from = span.1;
-        }
     }
     out.push_str(&json[from..]);
     out.into()
@@ -400,6 +433,15 @@ fn has_dotenv_bulk_secrets(s: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Every prefix is reachable through the one-pass filter.
+    #[test]
+    fn detects_every_token_prefix() {
+        for p in NEEDLES.iter().filter(|n| n.ends_with(['-', '_']) || n.starts_with("AIza")) {
+            let s = format!("x {p}{} y", "a1B2c3D4e5".repeat(4));
+            assert!(is_sensitive(&s).is_some(), "{p}");
+        }
+    }
+
     #[test]
     fn detects_private_key_block() {
         let s = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow...\n-----END RSA PRIVATE KEY-----";
@@ -573,6 +615,8 @@ mod tests {
             redact_json(&json),
             "{\"h\":18446744073709551615,\"git\":[\"(redacted: github-token)\",\"b2 é fix the thing\"],\"n\":1}"
         );
+        let env = "{\"a\":\"A_TOKEN=x\\nB_SECRET=y\\nC_PASSWORD=z\",\"b\":\"keep this one\"}";
+        assert_eq!(redact_json(env), "{\"a\":\"(redacted: dotenv-bulk-secrets)\",\"b\":\"keep this one\"}");
         let clean = "{\"cmd\":\"git status --short\"}";
         assert!(matches!(redact_json(clean), std::borrow::Cow::Borrowed(_)));
         for odd in ["", "\"", "{\"a\":\"unterminated string \\", "é\"é"] {
