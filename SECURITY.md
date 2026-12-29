@@ -50,11 +50,13 @@ evaluates your native `deny`/`ask` rules and default prompt against the
   wrapping entirely — no command is ever rewritten and your host's permission
   flow is fully intact (you lose Bash output compression in exchange).
 
-`squeez wrap` is the only rewrite that carries an approval. Dropping the
-`--no-squeez` prefix, adding Read/Grep/Glob limits and compressing a sub-agent
-prompt all leave the permission decision to the host. (On Codex and Gemini,
-where a rewrite needs an approval, `--no-squeez` in front of a risky or bypassed
-command is left as is, and that command fails instead of running.)
+On Claude Code and Copilot, `squeez wrap` is the only rewrite that carries an
+approval. Dropping the `--no-squeez` prefix, adding Read/Grep/Glob limits and
+compressing a sub-agent prompt all leave the permission decision to the host.
+On Codex and Gemini a rewrite needs an approval, so dropping `--no-squeez` from
+an ordinary command approves it, exactly as wrapping it would have; in front of
+a risky or bypassed command the prefix is left as is, and that command fails
+instead of running.
 
 The check is **fail-safe**: if it can't run, the command is left unwrapped.
 
@@ -72,11 +74,13 @@ still being evaluated.
 
 `retrieve::store()` (the `squeez_retrieve` blob cache), the error snippets in
 `context.json` and the command lines in the session log persist text to disk.
-Before each write, `context::sensitive::is_sensitive()` scans it for credential
+Before each write (session log, context files and session summaries included),
+`context::sensitive::is_sensitive()` scans it for credential
 shapes: PEM private keys, AWS keys, GitHub/Slack/Anthropic/OpenAI/GitLab/npm/
-Stripe/Google/Hugging Face tokens, `Authorization: Bearer` headers, passwords in
-URLs, and bulk dotenv-style secrets. On a hit the output is not stashed, the
-error line is dropped, and the command is logged as its program name only. This
+Stripe/Google/Hugging Face tokens, `Authorization` headers, JSON Web Tokens,
+passwords in URLs, and bulk dotenv-style secrets. On a hit the output is not stashed, the
+field is replaced by `(redacted: <class>)`, and the command is logged as its
+program name only. This
 guard is default-on and not currently configurable. It matches known shapes, so
 a secret with no recognizable shape (`mytool --password hunter2`) is not caught.
 
