@@ -1,3 +1,4 @@
+pub mod command_risk;
 pub mod commands;
 pub mod config;
 pub mod context;

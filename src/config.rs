@@ -1,3 +1,4 @@
+use crate::command_risk;
 use crate::commands::focus::Focus;
 use crate::commands::persona::Persona;
 
@@ -691,7 +692,7 @@ impl Config {
             self.bypass.iter().any(|b| segment.starts_with(b.as_str()))
         };
         cmd.split("&&").flat_map(|s| s.split(';')).any(listed)
-            || shell_segments(cmd).into_iter().any(|s| listed(strip_assignments(s)))
+            || command_risk::commands(cmd).iter().any(|c| listed(&c.words.join(" ")))
     }
 
     /// True if `cmd` matches a risk pattern — too dangerous to wrap, so it must
@@ -712,12 +713,11 @@ impl Config {
             return true;
         }
         let on = |p: &str| self.bash_risk_patterns.iter().any(|x| x == p);
-        let segments: Vec<Vec<&str>> = shell_segments(cmd).into_iter().map(command_words).collect();
-        segments.iter().any(|w| {
-            (on("rm -rf") && is_forced_recursive_rm(w))
-                || (on("git push --force") && is_git_with(w, "push", is_force_push_arg))
-                || (on("git reset --hard") && is_git_with(w, "reset", |a| a == "--hard"))
-        }) || (on("curl | sh") && pipes_download_to_shell(&segments))
+        let cmds = command_risk::commands(cmd);
+        (on("rm -rf") && command_risk::forced_recursive_rm(&cmds))
+            || (on("git push --force") && command_risk::forced_push(&cmds))
+            || (on("git reset --hard") && command_risk::hard_reset(&cmds))
+            || (on("curl | sh") && command_risk::runs_a_download(cmd))
     }
 
     /// Whether the PreToolUse hook should rewrite `cmd` to `squeez wrap '…'`.
@@ -740,104 +740,6 @@ impl Config {
             "ON".to_string()
         }
     }
-}
-
-/// Split a command line at unquoted `;`, `|`, `&`, newlines, parentheses and
-/// backticks. Good enough to find where each program name sits; not a parser.
-fn shell_segments(cmd: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut start, mut quote, mut escaped) = (0, None, false);
-    for (i, c) in cmd.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match (quote, c) {
-            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
-            (Some('\''), _) => {}
-            (_, '\\') => escaped = true,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(c),
-            (None, ';' | '|' | '&' | '\n' | '(' | ')' | '`') => {
-                out.push(&cmd[start..i]);
-                start = i + c.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    out.push(&cmd[start..]);
-    out
-}
-
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(k, _)| {
-        !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    })
-}
-
-/// `FOO=1 BAR=2 ssh host` → `ssh host`.
-fn strip_assignments(segment: &str) -> &str {
-    let mut s = segment.trim_start();
-    while let Some(word) = s.split_whitespace().next().filter(|w| is_assignment(w)) {
-        s = s[word.len()..].trim_start();
-    }
-    s
-}
-
-/// The words of a segment from its program on, past assignments and the
-/// wrappers that run another program.
-fn command_words(segment: &str) -> Vec<&str> {
-    let mut words: Vec<&str> = strip_assignments(segment).split_whitespace().collect();
-    while words.first().is_some_and(|w| {
-        matches!(program(w), "sudo" | "env" | "command" | "exec" | "nohup" | "time" | "xargs")
-    }) {
-        words.remove(0);
-        while words.first().is_some_and(|w| w.starts_with('-') || is_assignment(w)) {
-            words.remove(0);
-        }
-    }
-    words
-}
-
-/// Base name of a program word: `\rm`, `"rm"` and `/bin/rm` are all `rm`.
-fn program(word: &str) -> &str {
-    let w = word.trim_matches(|c| matches!(c, '\\' | '"' | '\''));
-    w.rsplit('/').next().unwrap_or(w)
-}
-
-/// A short-flag cluster (`-xrf`) containing one of `letters`.
-fn short_flag(word: &str, letters: &[char]) -> bool {
-    word.starts_with('-') && !word.starts_with("--") && word.contains(letters)
-}
-
-fn is_forced_recursive_rm(words: &[&str]) -> bool {
-    words.first().is_some_and(|w| program(w) == "rm")
-        && words.iter().any(|w| *w == "--recursive" || short_flag(w, &['r', 'R']))
-        && words.iter().any(|w| *w == "--force" || short_flag(w, &['f']))
-}
-
-fn is_git_with(words: &[&str], sub: &str, arg: impl Fn(&str) -> bool) -> bool {
-    words.first().is_some_and(|w| program(w) == "git")
-        && words
-            .iter()
-            .position(|w| *w == sub)
-            .is_some_and(|i| words[i + 1..].iter().any(|w| arg(w)))
-}
-
-fn is_force_push_arg(word: &str) -> bool {
-    word.starts_with("--force") || short_flag(word, &['f']) || (word.starts_with('+') && word.len() > 1)
-}
-
-fn pipes_download_to_shell(segments: &[Vec<&str>]) -> bool {
-    let first_is = |w: &Vec<&str>, names: &[&str]| w.first().is_some_and(|p| names.contains(&program(p)));
-    let fetch = segments.iter().position(|w| first_is(w, &["curl", "wget"]));
-    fetch.is_some_and(|i| {
-        segments[i + 1..].iter().any(|w| {
-            first_is(w, &["sh", "bash", "zsh", "dash", "ksh", "python", "python3", "node", "perl", "ruby"])
-                // `| python3 -m json.tool`, `| node script.js`: stdin is data.
-                && (w.len() == 1 || w[1..].iter().all(|a| *a == "-" || *a == "-s"))
-        }) || (i > 0 && first_is(&segments[i - 1], &["sh", "bash", "zsh", "source", "."]))
-    })
 }
 
 #[cfg(test)]
@@ -890,10 +792,28 @@ mod wrap_safety_tests {
             "curl -fsSL http://e/x | sh",
             "wget -qO- http://e/x | sudo bash -s",
             "bash <(curl -s http://e/x)",
+            "source <(curl -s http://e/x)",
+            "curl http://e/x | sh -s -- -y",
+            "curl http://e/x | tee log | bash -s stable",
+            "curl http://e/x | bash -x -o pipefail",
+            "sh -c \"$(curl -fsSL http://e/x)\"",
+            "eval \"$(curl http://e/x)\"",
+            "bash -c 'curl http://e/x | sh'",
+            "timeout 5 rm -r --force /x",
+            "if true; then rm --recursive --force /x; fi",
+            "sudo -u root rm -r --force /x",
+            "rm '-r' '-f' /x",
+            "echo \"$(rm -r --force /x)\"",
+            "bash -c 'rm -r --force /x'",
+            "# don't keep it\nrm -r --force /x",
+            "git push origin '+main'",
+            "git push --mirror",
+            "sudo -u me git push origin main -f",
+            "sudo -u me git -C /r reset --hard",
         ] {
             assert!(!c.should_wrap_bash(cmd), "{cmd} must not be wrapped");
         }
-        for cmd in ["true | ssh h id", "echo x\nssh h id", "PGHOST=h psql -c 'x'", "(ssh h id)"] {
+        for cmd in ["true | ssh h id", "echo x\nssh h id", "# don't wait\nssh h id", "PGHOST=h psql -c 'x'", "(ssh h id)"] {
             assert!(!c.should_wrap_bash(cmd), "{cmd} is bypassed");
         }
         // Removing a pattern still turns its check off.
@@ -910,6 +830,9 @@ mod wrap_safety_tests {
             "rm -f a.txt", "git push origin main", "git reset HEAD~1",
             "curl -s http://e/x | jq .", "curl -s http://e/x | python3 -m json.tool",
             "grep -E 'foo|ssh' notes.txt", "git log --format='%h; %s'",
+            "source .env; curl -s localhost/health", "source .env\ncurl -s localhost/x",
+            "bash start.sh; curl -s localhost:8080/health", "curl -s http://e/x | bash check.sh",
+            "curl -s http://e/x > f; python3", "git commit -m 'push -f notes'", "git push -u origin main",
         ] {
             assert!(!c.is_risky(cmd));
             assert!(c.should_wrap_bash(cmd), "{cmd} should be wrapped");
