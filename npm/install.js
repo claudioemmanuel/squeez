@@ -23,13 +23,14 @@ function warn(msg) { process.stderr.write(`squeez: ${msg}\n`); }
 const PLATFORM_MAP = {
   darwin:  { x64: 'squeez-macos-universal', arm64: 'squeez-macos-universal' },
   linux:   { x64: 'squeez-linux-x86_64', arm64: 'squeez-linux-aarch64' },
-  win32:   { x64: 'squeez-windows-x86_64.exe' },
+  // Windows on ARM runs x64 binaries under emulation.
+  win32:   { x64: 'squeez-windows-x86_64.exe', arm64: 'squeez-windows-x86_64.exe' },
 };
 
 function getBinary() {
   const plat = PLATFORM_MAP[process.platform];
   if (!plat) return null;
-  return plat[process.arch] || plat['x64'] || null;
+  return plat[process.arch] || null;
 }
 
 // ── Download helper (Node built-in https, no external deps) ───────────────
@@ -168,4 +169,4 @@ if (require.main === module) {
   main().catch(err => { warn(err.message); process.exit(1); });
 }
 
-module.exports = { expectedSha, verify };
+module.exports = { expectedSha, getBinary, verify };

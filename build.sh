@@ -14,15 +14,18 @@ BINARY="$REPO/target/release/squeez"
 
 INSTALL_DIR="$HOME/.claude/squeez"
 mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/sessions" "$INSTALL_DIR/memory"
-# rm before cp: overwriting an existing Mach-O in place reuses its inode, so
-# the macOS kernel's per-inode signature cache goes stale and the next exec
-# is SIGKILLed ("Killed: 9"). A fresh inode avoids that; re-sign ad-hoc as
-# belt-and-braces.
-rm -f "$INSTALL_DIR/bin/squeez"
-cp "$BINARY" "$INSTALL_DIR/bin/squeez" && chmod +x "$INSTALL_DIR/bin/squeez"
+# Staged, then renamed: a failed copy keeps the old binary. Overwriting an
+# existing Mach-O in place would also reuse its inode, so the macOS kernel's
+# per-inode signature cache goes stale and the next exec is SIGKILLed
+# ("Killed: 9"). A fresh inode avoids that; re-sign ad-hoc as belt-and-braces.
+STAGED="$INSTALL_DIR/bin/.squeez.$$"
+trap 'rm -f "$STAGED"' EXIT
+cp "$BINARY" "$STAGED"
+chmod +x "$STAGED"
 if command -v codesign &>/dev/null; then
-    codesign -s - -f "$INSTALL_DIR/bin/squeez" 2>/dev/null || true
+    codesign -s - -f "$STAGED" 2>/dev/null || true
 fi
+mv -f "$STAGED" "$INSTALL_DIR/bin/squeez"
 
 # Commit binary to repo
 mkdir -p "$REPO/bin"

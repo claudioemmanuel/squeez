@@ -68,6 +68,11 @@ if [ "$SETUP_ONLY" -eq 1 ]; then
     trap 'rm -rf "$STAGE"' EXIT
     cp "$EXISTING" "$STAGE/$BIN_NAME"
     chmod +x "$STAGE/$BIN_NAME" 2>/dev/null || true
+    # npm puts a wrapper script on PATH: installed here it would launch itself.
+    if [ "$(head -c 2 "$STAGE/$BIN_NAME" | tr -d '\000')" = "#!" ] || ! "$STAGE/$BIN_NAME" --version >/dev/null 2>&1; then
+      echo "ERROR: $EXISTING is not a working squeez binary; run install.sh without --setup-only" >&2
+      exit 1
+    fi
     mv -f "$STAGE/$BIN_NAME" "$INSTALL_DIR/bin/$BIN_NAME"
   fi
 else

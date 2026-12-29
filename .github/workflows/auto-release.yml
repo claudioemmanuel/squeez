@@ -92,6 +92,11 @@ jobs:
         run: |
           set -e
           CUR=$(grep -E '^version\s*=' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          # Before the arithmetic below, which would evaluate a $(…) in it.
+          if ! [[ "$CUR" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Cargo.toml version is not x.y.z"
+            exit 1
+          fi
           IFS='.' read -r MA MI PA <<< "$CUR"
           case "${{ steps.bump.outputs.type }}" in
             major) MA=$((MA+1)); MI=0; PA=0 ;;
@@ -99,10 +104,6 @@ jobs:
             patch) PA=$((PA+1)) ;;
           esac
           NEW="${MA}.${MI}.${PA}"
-          if ! [[ "$NEW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Cargo.toml version is not x.y.z"
-            exit 1
-          fi
           echo "current=$CUR" >> "$GITHUB_OUTPUT"
           echo "next=$NEW"   >> "$GITHUB_OUTPUT"
           echo "Bumping $CUR -> $NEW"
